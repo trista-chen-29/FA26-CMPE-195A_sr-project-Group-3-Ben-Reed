@@ -1,170 +1,52 @@
-# Project Title
+# Catch
 
-> One-line description of what your project does
+Catch is a laptop app for students who are already in class with a computer open. Record a lecture or meeting, get a transcript, and walk out with an editable to-do list. Audio, text, and tasks stay on this computer.
 
-## Team
+It cannot reconstruct a class that already happened. The point is to press record after you have permission, then stop when the room is done.
 
-| Name | GitHub | Email |
-|------|--------|-------|
-| Name 1 | [@username](https://github.com/username) | name@sjsu.edu |
-| Name 2 | [@username](https://github.com/username) | name@sjsu.edu |
-| Name 3 | [@username](https://github.com/username) | name@sjsu.edu |
-| Name 4 | [@username](https://github.com/username) | name@sjsu.edu |
+## What it does
 
-**Advisor:** [Advisor Name]
+- Records from the laptop microphone, with a timer and a clear “microphone is on” state
+- Transcribes locally with a Whisper model that runs in the app
+- Pulls assignments, action items, and deadlines out of the transcript
+- Lets you edit, check off, add, and delete tasks
+- Saves recordings, transcripts, and tasks in SQLite plus local audio files
+- Opens previous recordings from history and deletes them when you are done
 
----
+The first transcription may download a small English speech model from Hugging Face. That download is the model, not your lecture. After that, transcription can run offline.
 
-## Problem Statement
+## Run it
 
-[2-3 sentences describing the problem you're solving and why it matters]
-
-## Solution
-
-[2-3 sentences describing your solution approach]
-
-### Key Features
-
-- Feature 1
-- Feature 2
-- Feature 3
-
----
-
-## Demo
-
-[Link to demo video or GIF]
-
-**Live Demo:** [URL if deployed]
-
----
-
-## Screenshots
-
-| Feature | Screenshot |
-|---------|------------|
-| [Feature 1] | ![Screenshot](docs/screenshots/feature1.png) |
-| [Feature 2] | ![Screenshot](docs/screenshots/feature2.png) |
-
----
-
-## Tech Stack
-
-| Category | Technology |
-|----------|------------|
-| Frontend | |
-| Backend | |
-| Database | |
-| Deployment | |
-
----
-
-## Getting Started
-
-### Prerequisites
-
-- [Prerequisite 1] v.X.X+
-- [Prerequisite 2] v.X.X+
-
-### Installation
+Needs Node 20+ and a microphone.
 
 ```bash
-# Clone the repository
-git clone https://github.com/[org]/[repo].git
-cd [repo]
-
-# Install dependencies
-[install command]
-
-# Set up environment variables
-cp .env.example .env
-# Edit .env with your values
-
-# Run database migrations (if applicable)
-[migration command]
+cd desktop
+npm install
+npm test
+npm run dev
 ```
 
-### Running Locally
+macOS will ask for microphone access the first time you record. If the recording is silent, check System Settings → Privacy & Security → Microphone.
+
+## Build an installer
 
 ```bash
-# Development mode
-[dev command]
-
-# The app will be available at http://localhost:XXXX
+cd desktop
+npm run package:mac      # macOS .dmg
+npm run package:win      # Windows
+npm run package:linux    # AppImage
 ```
 
-### Running Tests
+The packaged app still processes audio on the machine it is installed on. Data lives in the OS application-data folder (on macOS, under `~/Library/Application Support/Catch`).
 
-```bash
-[test command]
-```
+## Privacy
 
----
+- Ask people before you record them.
+- The microphone is used only while a recording is in progress.
+- Recordings are files in the Catch recordings folder. Transcripts and tasks are in `catch.sqlite`.
+- Nothing you record is uploaded.
+- Delete a row in history to remove that audio, transcript, and task list.
 
-## API Reference
+## Limits
 
-<details>
-<summary>Click to expand API endpoints</summary>
-
-| Method | Endpoint | Description |
-|--------|----------|-------------|
-| GET | `/api/resource` | Get all resources |
-| GET | `/api/resource/:id` | Get resource by ID |
-| POST | `/api/resource` | Create new resource |
-| PUT | `/api/resource/:id` | Update resource |
-| DELETE | `/api/resource/:id` | Delete resource |
-
-</details>
-
----
-
-## Project Structure
-
-```
-.
-├── [folder]/           # Description
-├── src/                # Source code files
-├── tests/              # Test files
-├── docs/               # Documentation files
-└── README.md
-```
-
----
-
-## Contributing
-
-1. Create a feature branch (`git checkout -b feature/amazing-feature`)
-2. Commit your changes (`git commit -m 'Add amazing feature'`)
-3. Push to the branch (`git push origin feature/amazing-feature`)
-4. Open a Pull Request
-
-### Branch Naming
-
-- `feature/` - New features
-- `fix/` - Bug fixes
-- `docs/` - Documentation updates
-- `refactor/` - Code refactoring
-
-### Commit Messages
-
-Use clear, descriptive commit messages:
-- `Add user authentication endpoint`
-- `Fix database connection timeout issue`
-- `Update README with setup instructions`
-
----
-
-## Acknowledgments
-
-- [Resource/Library/Person]
-- [Resource/Library/Person]
-
----
-
-## License
-
-This project is licensed under the <FILL IN> License - see the [LICENSE](LICENSE) file for details.
-
----
-
-*CMPE 195A/B - Senior Design Project | San José State University*
+This is an MVP. It does not do live captions, speaker labels, cloud sync, calendar reminders, or “what happened in the last 15 seconds.” Task extraction is useful, not perfect — edit anything it gets wrong.
