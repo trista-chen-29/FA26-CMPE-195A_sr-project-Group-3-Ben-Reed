@@ -8,9 +8,11 @@
 |------|--------|-------|
 | Trista Chen | [@trista-chen-29](https://github.com/trista-chen-29) | trista.chen@sjsu.edu |
 | Wesley | [@weslayer](https://github.com/weslayer) | — |
-| Project teammate | [@NotMyPersonalAccount](https://github.com/NotMyPersonalAccount) | — |
+| Kevin Huang | [@NotMyPersonalAccount](https://github.com/NotMyPersonalAccount) | — |
+| Emily Thach | [@codebyemily](https://github.com/codebyemily) | — |
 
-**Advisor:** To be confirmed
+
+**Advisor:** Ben Reed
 
 ---
 
