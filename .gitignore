@@ -1,34 +1,131 @@
+# ===========================
+# Environment & Secrets
+# ===========================
+.env
+.env.local
+.env.*.local
+*.pem
+*.key
+secrets/
+credentials.json
+
+# ===========================
 # Dependencies
+# ===========================
+
+# Node.js
 node_modules/
 npm-debug.log*
 yarn-debug.log*
 yarn-error.log*
 .pnpm-debug.log*
 
-# Environment and secrets
-.env
-.env.*
-!.env.example
-*.pem
-*.key
-secrets/
-credentials.json
-
-# Build and test outputs
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+venv/
+.venv/
+env/
+.Python
+pip-log.txt
+pip-delete-this-directory.txt
+*.egg-info/
+.eggs/
 dist/
+build/
+
+# Go
+vendor/
+
+# Rust
+target/
+
+# Java
+*.class
+*.jar
+*.war
+.gradle/
+build/
+
+# ===========================
+# Build Outputs
+# ===========================
+dist/
+build/
 out/
-release/
+*.min.js
+*.min.css
+.next/
+.nuxt/
+.output/
+
+# ===========================
+# IDE & Editors
+# ===========================
+
+# VS Code
+.vscode/
+*.code-workspace
+
+# JetBrains (IntelliJ, PyCharm, WebStorm)
+.idea/
+*.iml
+*.iws
+*.ipr
+
+# Vim
+*.swp
+*.swo
+*~
+
+# Emacs
+*~
+\#*\#
+.#*
+
+# Sublime Text
+*.sublime-project
+*.sublime-workspace
+
+# ===========================
+# OS Generated
+# ===========================
+
+# macOS
+.DS_Store
+.AppleDouble
+.LSOverride
+._*
+.Spotlight-V100
+.Trashes
+
+# Windows
+Thumbs.db
+ehthumbs.db
+Desktop.ini
+$RECYCLE.BIN/
+*.lnk
+
+# Linux
+*~
+
+# ===========================
+# Testing & Coverage
+# ===========================
 coverage/
+.coverage
+htmlcov/
 .nyc_output/
 *.lcov
-*.tsbuildinfo
+.pytest_cache/
+.tox/
+nosetests.xml
+coverage.xml
 
-# Catch local data and generated fixtures
-*.sqlite
-*.sqlite-journal
-/tmp-audio/
-
-# Logs and temporary files
+# ===========================
+# Logs & Temp Files
+# ===========================
 logs/
 *.log
 tmp/
@@ -37,21 +134,30 @@ temp/
 *.temp
 *.cache
 
-# Editors
-.vscode/
-.idea/
-*.code-workspace
-*.iml
-*.swp
-*.swo
-*~
+# ===========================
+# Database
+# ===========================
+*.sqlite
+*.sqlite3
+*.db
+*.sql.gz
 
-# Operating systems
-.DS_Store
-.AppleDouble
-._*
-.Spotlight-V100
-.Trashes
-Thumbs.db
-Desktop.ini
-$RECYCLE.BIN/
+# ===========================
+# Docker (local volumes)
+# ===========================
+docker-data/
+.docker/
+
+# ===========================
+# Misc
+# ===========================
+.vercel
+.netlify
+.serverless/
+*.bak
+*.backup
+
+# ===========================
+# Project Specific
+# ===========================
+# Add project-specific ignores below
