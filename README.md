@@ -7,10 +7,9 @@
 | Name | GitHub | Email |
 |------|--------|-------|
 | Trista Chen | [@trista-chen-29](https://github.com/trista-chen-29) | trista.chen@sjsu.edu |
-| Wesley | [@weslayer](https://github.com/weslayer) | — |
 | Kevin Huang | [@NotMyPersonalAccount](https://github.com/NotMyPersonalAccount) | — |
 | Emily Thach | [@codebyemily](https://github.com/codebyemily) | — |
-
+| Wesley Wong | [@weslayer](https://github.com/weslayer) | — |
 
 **Advisor:** Ben Reed
 
