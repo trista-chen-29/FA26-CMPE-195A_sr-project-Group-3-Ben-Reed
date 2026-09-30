@@ -1,63 +1,99 @@
 # Catch
 
-Catch is a privacy-first Electron study assistant. It records a live lecture or
-meeting, transcribes it on the laptop, extracts assignments and deadlines, and
-keeps the recording, transcript, and editable to-do list together.
+> A privacy-first desktop app that turns recorded lectures into local transcripts and actionable to-do lists.
 
-**Lectures in. To-dos out. Nothing uploaded.**
+## Team
 
-## Privacy model
+| Name | GitHub | Email |
+|------|--------|-------|
+| Trista Chen | [@trista-chen-29](https://github.com/trista-chen-29) | trista.chen@sjsu.edu |
+| Wesley | [@weslayer](https://github.com/weslayer) | — |
+| Project teammate | [@NotMyPersonalAccount](https://github.com/NotMyPersonalAccount) | — |
 
-- Catch requests microphone access only after **Start recording** is pressed.
-- Microphone tracks are stopped immediately after **Stop** or **Cancel**.
-- Audio is written to Catch's OS application-data directory.
-- Transcripts, tasks, preferences, and recording metadata are stored in a local
-  `catch.sqlite` database.
-- The recording is never sent to Hugging Face or another server.
-- The first transcription may download the English Whisper model from Hugging
-  Face. This downloads model files, not the user's recording. The browser cache
-  is reused so transcription works offline after the model is cached.
-- Deleting a session permanently removes its audio file, transcript, tasks, and
-  database row.
+**Advisor:** To be confirmed
 
-Always obtain permission from instructors, classmates, and other participants
-before recording them.
+---
 
-## Features
+## Problem Statement
 
-- MediaRecorder audio capture with a prominent microphone state and timer
-- Optional live transcript, segmented at quiet pauses and processed in order
-- Local `Xenova/whisper-tiny.en` transcription in a Web Worker
-- WebGPU acceleration when available, with a WASM fallback
-- Full-recording **Transcribe again** pass for improved accuracy
-- Heuristic extraction of academic actions and normalized deadlines
-- Editable transcript, title, deadlines, and tasks with debounced autosave
-- Task completion, manual task creation, deletion, and task-list rebuilding
-- Completed-state preservation when matching tasks are rebuilt
-- Bookmarked recordings sorted above the newest unbookmarked recordings
-- Native audio playback and permanent deletion
-- Actual storage locations in the privacy panel, with file-manager shortcuts
-- Atomic temporary-file replacement when persisting the sql.js database
+Students can miss assignments, deadlines, and instructions while trying to listen and take notes at the same time. Existing transcription products often depend on cloud processing, which creates privacy concerns for classroom recordings and may not turn a long transcript into a useful next-action list.
 
-## Requirements
+## Solution
+
+Catch is an Electron app that records a permitted live lecture or meeting, transcribes the audio on the student's laptop, and extracts editable tasks and deadlines. Recordings, transcripts, task lists, and preferences stay in local application storage; no separate backend or user account is required.
+
+### Key Features
+
+- Start, stop, cancel, save, play, bookmark, and delete microphone recordings
+- Generate a live transcript during recording and refine it from the complete audio afterward
+- Generate to-do items live, rebuild them from a corrected transcript, and normalize spoken deadlines
+- Edit task text and deadlines, add or delete tasks, and track completion
+- Browse saved recording history with each transcript and task list kept together
+- Run English Whisper transcription locally with WebGPU acceleration or a WASM fallback
+- Store metadata in a local SQLite database and audio in the operating system's app-data directory
+- Surface privacy details and diagnostic logs without writing transcript text to those logs
+
+---
+
+## Demo
+
+Catch is a local desktop application and does not have a hosted web demo. A demo video will be added before the project presentation.
+
+---
+
+## Screenshots
+
+| Feature | Screenshot |
+|---------|------------|
+| Recording, live transcript, and live tasks | Coming soon |
+| Saved recording history and editable tasks | Coming soon |
+
+---
+
+## Tech Stack
+
+| Category | Technology |
+|----------|------------|
+| Desktop framework | Electron 39, electron-vite |
+| Frontend | React 19, TypeScript, Vite |
+| Speech-to-text | `@huggingface/transformers`, `onnx-community/whisper-base.en` |
+| Task extraction | Local TypeScript text-processing pipeline |
+| Database | SQLite through `sql.js` |
+| Testing | Vitest, Testing Library |
+| Packaging | electron-builder |
+| Backend / deployment | None; installable local desktop app |
+
+---
+
+## Getting Started
+
+### Prerequisites
 
 - Node.js 20 or newer
 - npm
-- A supported Windows, macOS, or Linux desktop
-- A microphone for recording
-- Internet access for the first model download
+- A supported Windows, macOS, or Linux computer
+- A microphone for live recording
+- Internet access for the first speech-model download; the cached model can be reused offline
 
-## Development
+### Installation
 
 ```bash
-cd desktop
+git clone https://github.com/SJSU-CMPE-195/FA26-CMPE-195A_sr-project-Group-3-Ben-Reed.git
+cd FA26-CMPE-195A_sr-project-Group-3-Ben-Reed
 npm install
+```
+
+Catch does not require environment variables, a cloud account, or a database migration.
+
+### Running Locally
+
+```bash
 npm run dev
 ```
 
-The Electron window defaults to 1280×860 and has a 960×680 minimum size.
+Electron opens the app in a desktop window. On the first recording, allow microphone access and wait for the English Whisper model to download. Always obtain permission from instructors, classmates, and other participants before recording them.
 
-## Verification
+### Running Tests
 
 ```bash
 npm test
@@ -65,12 +101,7 @@ npm run typecheck
 npm run build
 ```
 
-The Vitest suite covers silence-aware audio segmentation, silent-audio
-detection, deadline normalization, task extraction and deduplication, the
-25-task limit, checked-state preservation after rebuilding, and database-row
-transformations.
-
-To exercise the real Whisper and task-extraction pipeline without a microphone:
+To exercise the complete speech-to-task pipeline without a microphone on macOS:
 
 ```bash
 say -f scripts/lecture.txt -o /tmp/lecture.aiff
@@ -78,48 +109,112 @@ afconvert -f WAVE -d LEI16@16000 -c 1 /tmp/lecture.aiff /tmp/lecture.wav
 npm run check:pipeline -- /tmp/lecture.wav
 ```
 
-The `say` and `afconvert` commands are macOS utilities. On other platforms,
-pass any mono 16 kHz PCM WAV to `check-pipeline.ts`.
+On other platforms, pass any mono 16 kHz PCM WAV file to `npm run check:pipeline -- <path>`.
 
-Manual release checks should cover:
-
-1. First-run consent and microphone permission denial.
-2. Start, stop, cancel, microphone release, and quiet-recording rejection.
-3. Live transcript on/off, model-download messaging, and catching-up status.
-4. Full retranscription and task rebuilding confirmation.
-5. Transcript, title, task, completion, and deadline autosaving.
-6. Bookmark sorting, restart playback, and complete deletion.
-7. Narrow-window layout, keyboard navigation, and visible focus states.
-8. Offline transcription after the model has been cached.
-
-## Packaging
+### Packaging
 
 ```bash
 npm run package:mac
 npm run package:win
 npm run package:linux
-npm run package:dir
 ```
 
-`electron-builder.yml` includes macOS microphone usage text and packages the
-sql.js WASM runtime for all targets. Cross-platform installers are usually best
-built on their target operating system or in CI.
+Cross-platform installers are normally built on their target operating system.
 
-## Architecture
+---
 
-- `src/main` — Electron window, local file storage, sql.js persistence, IPC
-- `src/preload` — narrow typed bridge exposed as `window.api`
-- `src/renderer` — React workspace, recording pipeline, live transcript UI
-- `src/renderer/src/workers` — Whisper worker and PCM AudioWorklet
-- `src/shared` — domain types, deadlines, extraction, segmentation, transforms
-- `scripts/check-pipeline.ts` — reproducible local speech-to-task harness
+## Local Application API
 
-## Known limitations
+Catch has no HTTP API and sends no recording to a backend. The Electron preload bridge exposes a narrow typed API for:
 
-- Transcription is English-only.
-- There is no speaker identification.
-- There is no cloud sync or backup.
-- There is no calendar integration or automatic reminder service.
-- Task extraction is heuristic and intentionally editable.
-- Live transcription favors speed; full retranscription favors accuracy.
-- Catch cannot recover a lecture unless recording was started while it happened.
+- creating, listing, reading, updating, and deleting recordings;
+- loading saved audio for playback;
+- reading and writing local preferences;
+- requesting microphone access;
+- showing storage locations; and
+- writing privacy-safe diagnostic events.
+
+The bridge contract is defined in `src/shared/api.ts` and implemented through Electron IPC.
+
+---
+
+## Project Structure
+
+```text
+.
+├── build/                         # Packaging resources and macOS entitlements
+├── docs/                          # Project documentation and future screenshots
+├── resources/                     # Runtime assets
+├── scripts/                       # End-to-end speech-to-task verification harness
+├── src/
+│   ├── main/                      # Electron lifecycle, SQLite, files, IPC, diagnostics
+│   ├── preload/                   # Typed, isolated renderer bridge
+│   ├── renderer/                  # React UI, recorder, transcription worker
+│   └── shared/                    # Types, deadlines, task extraction, audio segmentation
+├── electron-builder.yml           # Installer configuration
+├── electron.vite.config.ts        # Electron/Vite build configuration
+├── package.json
+└── README.md
+```
+
+Tests are colocated with the TypeScript modules they cover as `*.test.ts` and `*.test.tsx` files.
+
+---
+
+## Privacy and Consent
+
+- Microphone access is requested only after the user starts a recording.
+- Microphone tracks stop immediately after Stop or Cancel.
+- Audio files are stored in Catch's operating-system application-data directory.
+- Transcripts, tasks, settings, and recording metadata are stored in local `catch.sqlite` data.
+- The speech model may be downloaded from Hugging Face, but recorded audio is not uploaded there.
+- Deleting a session removes its audio, transcript, tasks, and database row.
+- Diagnostic logs contain event metadata, not transcript text.
+
+Users are responsible for obtaining consent and following their institution's recording policies and applicable law.
+
+## Known Limitations
+
+- Transcription is English-only and has no speaker identification.
+- Task extraction is heuristic and may require editing.
+- There is no cloud sync, account system, calendar integration, or automatic reminder service.
+- Catch cannot recover a lecture unless recording was started while it occurred.
+- Live transcription favors responsiveness; the final full-recording pass favors accuracy.
+
+---
+
+## Contributing
+
+1. Create a feature branch (`git checkout -b feature/short-description`).
+2. Commit the change with a clear, imperative message.
+3. Push the branch and open a pull request for review.
+4. Run tests, type checking, and a production build before merging.
+
+### Branch Naming
+
+- `feature/` — new features
+- `fix/` — bug fixes
+- `docs/` — documentation updates
+- `refactor/` — internal restructuring
+
+### Commit Messages
+
+Use concise descriptions such as `Add recording search` or `Fix deadline parsing for weekdays`.
+
+---
+
+## Acknowledgments
+
+- [Electron](https://www.electronjs.org/) and [React](https://react.dev/)
+- [Transformers.js](https://huggingface.co/docs/transformers.js/) and the Whisper model family
+- [sql.js](https://sql.js.org/) for local SQLite persistence
+
+---
+
+## License
+
+License terms have not yet been selected. See [LICENSE](LICENSE).
+
+---
+
+*CMPE 195A/B - Senior Design Project | San José State University*
