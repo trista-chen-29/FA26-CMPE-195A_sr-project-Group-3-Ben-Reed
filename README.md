@@ -84,6 +84,14 @@ npm run start
 
 ```
 
+### Notebook UI preview
+
+The Electron app includes a notebook dashboard with a sage and cream palette, lined paper, pastel course cards, and a sticky-note to-do list. Use `npm run start` to open it.
+
+You can create sessions, edit and export notes, search and filter by course, add and complete to-dos, and personalize your workspace name in Settings. Notes and to-dos are saved in local browser storage on this device. The initial lectures and tasks are labeled sample content. Audio recording, transcription, and automatic task extraction are not connected yet.
+
+Run `npm run typecheck` to check TypeScript and `npm run package` to build the desktop application.
+
 ### Running Tests
 
 ```bash
