@@ -1,17 +1,17 @@
-# Project Title
+# Catch
 
-> One-line description of what your project does
+A privacy-first desktop app that transcribes lectures into notes and actionable items.
 
 ## Team
 
 | Name | GitHub | Email |
 |------|--------|-------|
-| Name 1 | [@username](https://github.com/username) | name@sjsu.edu |
-| Name 2 | [@username](https://github.com/username) | name@sjsu.edu |
-| Name 3 | [@username](https://github.com/username) | name@sjsu.edu |
-| Name 4 | [@username](https://github.com/username) | name@sjsu.edu |
+| Trista Chen | [@trista-chen-29](https://github.com/trista-chen-29) | trista.chen@sjsu.edu |
+| Kevin Huang | [@NotMyPersonalAccount](https://github.com/NotMyPersonalAccount) | kevin.huang02@sjsu.edu |
+| Emily Thach | [@codebyemily](https://github.com/codebyemily) | emily.thach01@sjsu.edu |
+| Wesley Wong | [@weslayer](https://github.com/weslayer) | wesley.wong@sjsu.edu |
 
-**Advisor:** [Advisor Name]
+**Advisor:** [Ben Reed](ben.reed@sjsu.edu)
 
 ---
 
@@ -63,34 +63,25 @@
 
 ### Prerequisites
 
-- [Prerequisite 1] v.X.X+
-- [Prerequisite 2] v.X.X+
+- Node.js v22+
 
 ### Installation
 
 ```bash
 # Clone the repository
-git clone https://github.com/[org]/[repo].git
-cd [repo]
+git clone https://github.com/SJSU-CMPE-195/FA26-CMPE-195A_sr-project-Group-3-Ben-Reed.git catch
+cd catch
 
 # Install dependencies
-[install command]
-
-# Set up environment variables
-cp .env.example .env
-# Edit .env with your values
-
-# Run database migrations (if applicable)
-[migration command]
+npm install
 ```
 
 ### Running Locally
 
 ```bash
 # Development mode
-[dev command]
+npm run start
 
-# The app will be available at http://localhost:XXXX
 ```
 
 ### Running Tests
