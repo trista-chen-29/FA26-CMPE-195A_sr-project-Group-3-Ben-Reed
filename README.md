@@ -63,7 +63,7 @@ A privacy-first desktop app that transcribes lectures into notes and actionable 
 
 ### Prerequisites
 
-- Node.js v22+
+- Node.js 24 (pinned in `.nvmrc`; run `nvm use 24` — Node 22.12+ also works)
 
 ### Installation
 
@@ -72,8 +72,8 @@ A privacy-first desktop app that transcribes lectures into notes and actionable 
 git clone https://github.com/SJSU-CMPE-195/FA26-CMPE-195A_sr-project-Group-3-Ben-Reed.git catch
 cd catch
 
-# Install dependencies
-npm install
+# Install dependencies from the lockfile
+npm ci
 ```
 
 ### Running Locally
@@ -95,8 +95,19 @@ Run `npm run typecheck` to check TypeScript and `npm run package` to build the d
 ### Running Tests
 
 ```bash
-[test command]
+npm test            # Vitest: *.test.ts in node, *.test.tsx in happy-dom
+npm run typecheck   # tsc --noEmit, includes tests
 ```
+
+Tests need no microphone, Electron window or model download. Component tests can use `createMockApi()` from `src/shared/mock-api.ts` in place of `window.api`.
+
+### Continuous Integration
+
+`.github/workflows/ci.yml` runs `npm ci`, `npm test`, `npm run typecheck` and `npm run package` on pushes to `main` and on every pull request. Any failing step fails the run. To make it a merge gate, add the **`check`** status to `main`'s branch protection rules.
+
+### Shared contracts
+
+`src/shared/contracts.ts` defines recordings, tasks, preferences, diagnostics and transcription types as zod schemas; `src/shared/api.ts` defines `window.api` and its IPC channels. Main must validate every IPC payload with these schemas, and every API call resolves to `{ ok, value } | { ok, error: { code, message } }` rather than throwing.
 
 ---
 
