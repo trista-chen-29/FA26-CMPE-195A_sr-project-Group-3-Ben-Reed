@@ -4,12 +4,12 @@ A privacy-first desktop app that transcribes lectures into notes and actionable 
 
 ## Team
 
-| Name | GitHub | Email |
-|------|--------|-------|
-| Trista Chen | [@trista-chen-29](https://github.com/trista-chen-29) | trista.chen@sjsu.edu |
+| Name        | GitHub                                                           | Email                  |
+| ----------- | ---------------------------------------------------------------- | ---------------------- |
+| Trista Chen | [@trista-chen-29](https://github.com/trista-chen-29)             | trista.chen@sjsu.edu   |
 | Kevin Huang | [@NotMyPersonalAccount](https://github.com/NotMyPersonalAccount) | kevin.huang02@sjsu.edu |
-| Emily Thach | [@codebyemily](https://github.com/codebyemily) | emily.thach01@sjsu.edu |
-| Wesley Wong | [@weslayer](https://github.com/weslayer) | wesley.wong@sjsu.edu |
+| Emily Thach | [@codebyemily](https://github.com/codebyemily)                   | emily.thach01@sjsu.edu |
+| Wesley Wong | [@weslayer](https://github.com/weslayer)                         | wesley.wong@sjsu.edu   |
 
 **Advisor:** [Ben Reed](ben.reed@sjsu.edu)
 
@@ -41,8 +41,8 @@ A privacy-first desktop app that transcribes lectures into notes and actionable 
 
 ## Screenshots
 
-| Feature | Screenshot |
-|---------|------------|
+| Feature     | Screenshot                                   |
+| ----------- | -------------------------------------------- |
 | [Feature 1] | ![Screenshot](docs/screenshots/feature1.png) |
 | [Feature 2] | ![Screenshot](docs/screenshots/feature2.png) |
 
@@ -50,12 +50,12 @@ A privacy-first desktop app that transcribes lectures into notes and actionable 
 
 ## Tech Stack
 
-| Category | Technology |
-|----------|------------|
-| Frontend | |
-| Backend | |
-| Database | |
-| Deployment | |
+| Category   | Technology |
+| ---------- | ---------- |
+| Frontend   |            |
+| Backend    |            |
+| Database   |            |
+| Deployment |            |
 
 ---
 
@@ -105,13 +105,13 @@ Run `npm run typecheck` to check TypeScript and `npm run package` to build the d
 <details>
 <summary>Click to expand API endpoints</summary>
 
-| Method | Endpoint | Description |
-|--------|----------|-------------|
-| GET | `/api/resource` | Get all resources |
-| GET | `/api/resource/:id` | Get resource by ID |
-| POST | `/api/resource` | Create new resource |
-| PUT | `/api/resource/:id` | Update resource |
-| DELETE | `/api/resource/:id` | Delete resource |
+| Method | Endpoint            | Description         |
+| ------ | ------------------- | ------------------- |
+| GET    | `/api/resource`     | Get all resources   |
+| GET    | `/api/resource/:id` | Get resource by ID  |
+| POST   | `/api/resource`     | Create new resource |
+| PUT    | `/api/resource/:id` | Update resource     |
+| DELETE | `/api/resource/:id` | Delete resource     |
 
 </details>
 
@@ -147,6 +147,7 @@ Run `npm run typecheck` to check TypeScript and `npm run package` to build the d
 ### Commit Messages
 
 Use clear, descriptive commit messages:
+
 - `Add user authentication endpoint`
 - `Fix database connection timeout issue`
 - `Update README with setup instructions`
@@ -166,4 +167,4 @@ This project is licensed under the <FILL IN> License - see the [LICENSE](LICENSE
 
 ---
 
-*CMPE 195A/B - Senior Design Project | San José State University*
+_CMPE 195A/B - Senior Design Project | San José State University_
