@@ -20,24 +20,24 @@ import {
   X,
 } from 'lucide-react';
 
-import { Button } from '@/components/ui/button';
+import { Button } from './components/ui/button';
 import {
   Dialog,
   DialogContent,
   DialogDescription,
   DialogHeader,
   DialogTitle,
-} from '@/components/ui/dialog';
-import { Input } from '@/components/ui/input';
+} from './components/ui/dialog';
+import { Input } from './components/ui/input';
 import {
   Select,
   SelectContent,
   SelectItem,
   SelectTrigger,
   SelectValue,
-} from '@/components/ui/select';
-import { Textarea } from '@/components/ui/textarea';
-import { cn } from '@/lib/utils';
+} from './components/ui/select';
+import { Textarea } from './components/ui/textarea';
+import { cn } from './lib/utils';
 
 type Course = 'All courses' | 'Computer science' | 'Design studies' | 'General';
 type Color = 'sage' | 'pink' | 'lavender';
