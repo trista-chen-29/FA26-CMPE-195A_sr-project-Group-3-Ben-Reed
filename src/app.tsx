@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   ArrowDownToLine,
   ArrowLeft,
@@ -20,7 +20,27 @@ import {
   X,
 } from 'lucide-react';
 
+import { Button } from '@/components/ui/button';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog';
+import { Input } from '@/components/ui/input';
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select';
+import { Textarea } from '@/components/ui/textarea';
+import { cn } from '@/lib/utils';
+
 type Course = 'All courses' | 'Computer science' | 'Design studies' | 'General';
+type Color = 'sage' | 'pink' | 'lavender';
 type Session = {
   id: string;
   title: string;
@@ -28,12 +48,25 @@ type Session = {
   date: string;
   duration: string;
   notes: string;
-  color: string;
+  color: Color;
 };
 type Task = { id: string; title: string; course: string; done: boolean };
 type Notebook = { sessions: Session[]; tasks: Task[]; name: string };
+type DialogKind = 'session' | 'task' | 'settings' | null;
+
 const storageKey = 'catch-notebook-v1';
-const initialNotebook: Notebook = {
+const courses: Course[] = [
+  'All courses',
+  'Computer science',
+  'Design studies',
+  'General',
+];
+const colorClasses: Record<Color, string> = {
+  sage: 'border-sage/25 bg-sage/10 text-sage',
+  pink: 'border-pink/30 bg-pink/10 text-pink',
+  lavender: 'border-lavender/30 bg-lavender/10 text-lavender',
+};
+const starter: Notebook = {
   name: 'Emily',
   sessions: [
     {
@@ -54,7 +87,7 @@ const initialNotebook: Notebook = {
       duration: '36 min',
       color: 'pink',
       notes:
-        'Sample lecture notes\n\nGood design starts with listening. Consider the person’s context, goals, and constraints before choosing a solution.\n\nKey concepts\n• Affordances suggest what an object can do.\n• Feedback helps people understand the result of an action.\n• Consistent patterns reduce cognitive load.\n\nReflection\nFind three everyday objects and sketch how their design could be improved.',
+        'Sample lecture notes\n\nGood design starts with listening. Consider the person’s context, goals, and constraints before choosing a solution.\n\nKey concepts\n• Affordances suggest what an object can do.\n• Feedback helps people understand the result of an action.\n• Consistent patterns reduce cognitive load.',
     },
     {
       id: 'sample-3',
@@ -64,7 +97,7 @@ const initialNotebook: Notebook = {
       duration: '24 min',
       color: 'lavender',
       notes:
-        'Sample lecture notes\n\nA space for the ideas worth keeping.\n\nThis week\n• Break the project into small, achievable milestones.\n• Make time for a team check-in.\n• Leave room for experimentation.\n\nA little reminder\nProgress happens one page at a time.',
+        'Sample lecture notes\n\nA space for the ideas worth keeping.\n\nThis week\n• Break the project into small, achievable milestones.\n• Make time for a team check-in.\n• Leave room for experimentation.',
     },
   ],
   tasks: [
@@ -88,79 +121,62 @@ const initialNotebook: Notebook = {
     },
   ],
 };
-function readNotebook(): Notebook {
+
+function loadNotebook(): Notebook {
   try {
     const saved = JSON.parse(localStorage.getItem(storageKey) || 'null');
     if (
       saved &&
       typeof saved.name === 'string' &&
       Array.isArray(saved.sessions) &&
-      Array.isArray(saved.tasks) &&
-      saved.sessions.every(
-        (s: Session) =>
-          s &&
-          [s.id, s.title, s.course, s.date, s.duration, s.notes, s.color].every(
-            (v) => typeof v === 'string',
-          ),
-      ) &&
-      saved.tasks.every(
-        (t: Task) =>
-          t &&
-          typeof t.id === 'string' &&
-          typeof t.title === 'string' &&
-          typeof t.course === 'string' &&
-          typeof t.done === 'boolean',
-      )
+      Array.isArray(saved.tasks)
     )
       return saved;
   } catch {
-    /* Fall back to the welcome samples when local storage is unreadable. */
+    /* A corrupt preview must not prevent the app opening. */
   }
-  return initialNotebook;
+  return starter;
 }
-const courses: Course[] = [
-  'All courses',
-  'Computer science',
-  'Design studies',
-  'General',
-];
 const shortDate = (date: string) =>
   new Date(date).toLocaleDateString(undefined, {
     month: 'short',
     day: 'numeric',
   });
+const colorFor = (course: Exclude<Course, 'All courses'>): Color =>
+  course === 'Computer science'
+    ? 'sage'
+    : course === 'Design studies'
+      ? 'pink'
+      : 'lavender';
 
 export default function App() {
-  const [notebook, setNotebook] = useState<Notebook>(readNotebook);
-  const [view, setView] = useState('My notebook');
+  const [notebook, setNotebook] = useState<Notebook>(loadNotebook);
+  const [view, setView] = useState<'My notebook' | 'To-dos'>('My notebook');
   const [course, setCourse] = useState<Course>('All courses');
   const [query, setQuery] = useState('');
   const [activeId, setActiveId] = useState<string | null>(null);
-  const [dialog, setDialog] = useState<'session' | 'task' | 'settings' | null>(
-    null,
-  );
+  const [dialog, setDialog] = useState<DialogKind>(null);
   const [title, setTitle] = useState('');
   const [newCourse, setNewCourse] =
     useState<Exclude<Course, 'All courses'>>('Computer science');
   const [message, setMessage] = useState('');
   const [saveFailed, setSaveFailed] = useState(false);
-  const dialogRef = useRef<HTMLDialogElement>(null);
   const active = notebook.sessions.find((session) => session.id === activeId);
-  const filtered = notebook.sessions.filter(
+  const done = notebook.tasks.filter((task) => task.done).length;
+  const sessions = notebook.sessions.filter(
     (session) =>
-      (course === 'All courses' || session.course === course) &&
+      (course === 'All courses' || course === session.course) &&
       `${session.title} ${session.notes} ${session.course}`
         .toLowerCase()
         .includes(query.toLowerCase()),
   );
-  const visibleTasks = notebook.tasks.filter(
+  const tasks = notebook.tasks.filter(
     (task) =>
-      (course === 'All courses' || task.course === course) &&
+      (course === 'All courses' || course === task.course) &&
       `${task.title} ${task.course}`
         .toLowerCase()
         .includes(query.toLowerCase()),
   );
-  const done = notebook.tasks.filter((task) => task.done).length;
 
   useEffect(() => {
     try {
@@ -174,25 +190,28 @@ export default function App() {
     }
   }, [notebook]);
   useEffect(() => {
-    if (dialog) dialogRef.current?.showModal();
-    else dialogRef.current?.close();
-  }, [dialog]);
-  useEffect(() => {
     if (!message) return;
     const timeout = setTimeout(() => setMessage(''), 6000);
     return () => clearTimeout(timeout);
   }, [message]);
 
-  const navigate = (next: string) => {
+  const navigate = (next: 'My notebook' | 'To-dos') => {
     setView(next);
     setActiveId(null);
     setQuery('');
   };
-  const openDialog = (next: typeof dialog) => {
-    setTitle(next === 'settings' ? notebook.name : '');
-    setDialog(next);
+  const openDialog = (kind: Exclude<DialogKind, null>) => {
+    setTitle(kind === 'settings' ? notebook.name : '');
+    setDialog(kind);
   };
-  const toggleTask = (id: string) =>
+  const updateNote = (field: 'title' | 'notes', value: string) =>
+    setNotebook((previous) => ({
+      ...previous,
+      sessions: previous.sessions.map((session) =>
+        session.id === activeId ? { ...session, [field]: value } : session,
+      ),
+    }));
+  const toggle = (id: string) =>
     setNotebook((previous) => ({
       ...previous,
       tasks: previous.tasks.map((task) =>
@@ -224,12 +243,7 @@ export default function App() {
         course: newCourse,
         date: new Date().toISOString(),
         duration: 'Written notes',
-        color:
-          newCourse === 'Computer science'
-            ? 'sage'
-            : newCourse === 'Design studies'
-              ? 'pink'
-              : 'lavender',
+        color: colorFor(newCourse),
         notes: '',
       };
       setNotebook((previous) => ({
@@ -241,13 +255,6 @@ export default function App() {
     }
     setDialog(null);
   };
-  const updateNote = (field: 'title' | 'notes', value: string) =>
-    setNotebook((previous) => ({
-      ...previous,
-      sessions: previous.sessions.map((session) =>
-        session.id === activeId ? { ...session, [field]: value } : session,
-      ),
-    }));
   const exportNote = () => {
     if (!active) return;
     const url = URL.createObjectURL(
@@ -264,514 +271,609 @@ export default function App() {
     link.click();
     URL.revokeObjectURL(url);
   };
-  const taskRows = (tasks: Task[]) =>
-    tasks.map((task) => (
-      <div className={`task-row ${task.done ? 'completed' : ''}`} key={task.id}>
-        <button
-          className="task-check"
+  const taskRows = (items: Task[]) =>
+    items.map((task) => (
+      <li
+        className="flex items-start gap-3 border-b border-dashed border-border/80 py-3 last:border-0"
+        key={task.id}
+      >
+        <Button
           aria-label={`${task.done ? 'Uncomplete' : 'Complete'} ${task.title}`}
           aria-pressed={task.done}
-          onClick={() => toggleTask(task.id)}
+          className={cn(
+            'mt-0.5 size-5 rounded-md border p-0',
+            task.done
+              ? 'border-primary bg-primary text-primary-foreground hover:bg-primary'
+              : 'border-muted-foreground/45 bg-card hover:border-primary hover:bg-accent',
+          )}
+          size="icon-xs"
+          variant="ghost"
+          onClick={() => toggle(task.id)}
         >
           {task.done && <Check size={13} />}
-        </button>
-        <div>
-          <strong>{task.title}</strong>
-          <span>{task.course}</span>
+        </Button>
+        <div className="min-w-0">
+          <p
+            className={cn(
+              'text-sm font-medium leading-5',
+              task.done && 'text-muted-foreground line-through',
+            )}
+          >
+            {task.title}
+          </p>
+          <p className="mt-0.5 text-xs text-muted-foreground">{task.course}</p>
         </div>
-      </div>
+      </li>
     ));
+  const dialogTitle =
+    dialog === 'settings'
+      ? 'Settings'
+      : dialog === 'task'
+        ? 'New to-do'
+        : 'New session';
 
   return (
-    <div className="app-shell">
-      <aside className="sidebar">
+    <div className="min-h-screen bg-background text-foreground lg:flex">
+      <aside className="flex w-full shrink-0 flex-col border-b border-sidebar-border bg-sidebar px-5 py-5 lg:sticky lg:top-0 lg:h-screen lg:w-60 lg:border-r lg:border-b-0 lg:px-4 lg:py-8">
         <a
-          className="brand"
+          className="flex items-center gap-2 px-2 font-serif text-4xl font-bold tracking-tight text-sidebar-foreground"
           href="#"
           onClick={(event) => {
             event.preventDefault();
             navigate('My notebook');
           }}
         >
-          <span className="brand-icon">
-            <BookOpen size={25} />
+          <span className="grid size-10 -rotate-6 place-items-center rounded-xl rounded-br-md bg-sidebar-primary text-sidebar-primary-foreground">
+            <BookOpen size={23} />
           </span>
-          catch<span className="brand-star">✳</span>
+          catch<span className="self-start text-lg text-sage">✳</span>
         </a>
-        <div className="workspace-label">YOUR STUDY SPACE</div>
-        <nav aria-label="Main navigation">
+        <p className="mt-9 px-2 text-[10px] font-semibold tracking-[.18em] text-muted-foreground">
+          YOUR STUDY SPACE
+        </p>
+        <nav aria-label="Main navigation" className="mt-3 grid gap-1">
           {[
-            { name: 'My notebook', icon: BookOpen },
-            { name: 'To-dos', icon: ListTodo },
+            { name: 'My notebook' as const, icon: BookOpen },
+            { name: 'To-dos' as const, icon: ListTodo },
           ].map(({ name, icon: Icon }) => (
-            <button
-              className={`nav-item ${view === name ? 'selected' : ''}`}
+            <Button
+              className="justify-start gap-3"
               key={name}
+              variant={view === name ? 'secondary' : 'ghost'}
               onClick={() => navigate(name)}
             >
-              <Icon size={19} />
+              <Icon size={18} />
               {name}
               {name === 'To-dos' && (
-                <span className="nav-count">
+                <span className="ml-auto rounded-md bg-sidebar-primary/20 px-1.5 py-0.5 text-xs">
                   {notebook.tasks.length - done}
                 </span>
               )}
-            </button>
+            </Button>
           ))}
         </nav>
-        <div className="sidebar-section">
-          <span>MY COURSES</span>
-          <BookOpen size={14} />
-        </div>
-        <div className="course-nav">
-          {courses.slice(1).map((item, index) => (
-            <button
-              key={item}
-              className={course === item ? 'course-selected' : ''}
-              onClick={() => {
-                setCourse(course === item ? 'All courses' : item);
-                setActiveId(null);
-              }}
-            >
-              <span className={`course-dot dot-${index}`} />
-              {item}
-            </button>
-          ))}
-        </div>
-        <div className="sidebar-bottom">
-          <button className="nav-item" onClick={() => openDialog('settings')}>
-            <Settings2 size={18} />
-            Settings
-          </button>
-          <div className="profile">
-            <span className="avatar">
-              {notebook.name.slice(0, 1).toUpperCase()}
-            </span>
-            <div>
-              <strong>{notebook.name}’s workspace</strong>
-            </div>
+        <div className="mt-8 hidden lg:block">
+          <div className="mb-3 flex items-center justify-between px-2 text-[10px] font-semibold tracking-[.18em] text-muted-foreground">
+            <span>MY COURSES</span>
+            <BookOpen size={14} />
           </div>
+          <div className="grid gap-1">
+            {courses.slice(1).map((item, index) => (
+              <Button
+                className="justify-start gap-3 text-xs"
+                key={item}
+                variant={course === item ? 'secondary' : 'ghost'}
+                onClick={() => {
+                  setCourse(course === item ? 'All courses' : item);
+                  setActiveId(null);
+                }}
+              >
+                <span
+                  className={cn(
+                    'size-2 rounded-sm',
+                    index === 0
+                      ? 'bg-sage'
+                      : index === 1
+                        ? 'bg-pink'
+                        : 'bg-lavender',
+                  )}
+                />
+                {item}
+              </Button>
+            ))}
+          </div>
+        </div>
+        <div className="mt-5 flex items-center gap-2 border-t border-sidebar-border pt-4 lg:mt-auto">
+          <Button
+            className="justify-start"
+            variant="ghost"
+            onClick={() => openDialog('settings')}
+          >
+            <Settings2 size={17} />
+            <span className="lg:sr-only">Settings</span>
+          </Button>
+          <span className="grid size-8 place-items-center rounded-full bg-secondary font-serif text-sm text-secondary-foreground">
+            {notebook.name.slice(0, 1).toUpperCase()}
+          </span>
+          <span className="text-xs font-medium text-sidebar-foreground">
+            {notebook.name}'s workspace
+          </span>
         </div>
       </aside>
-      <main className="main-content">
-        <header className="topbar">
-          <div className="breadcrumb">
+      <main className="min-w-0 flex-1">
+        <header className="flex h-14 items-center justify-between border-b border-border bg-card/70 px-5 sm:px-8">
+          <div className="flex items-center gap-2 text-xs text-muted-foreground">
             <span>My study space</span>
             <ChevronRight size={14} />
-            <strong>{active ? 'Session notes' : view}</strong>
+            <strong className="font-medium text-foreground">
+              {active ? 'Session notes' : view}
+            </strong>
           </div>
-          <span className="local-badge" role="status">
-            <span />
+          <span
+            className={cn(
+              'flex items-center gap-2 text-xs',
+              saveFailed ? 'text-destructive' : 'text-muted-foreground',
+            )}
+            role="status"
+          >
+            <span
+              className={cn(
+                'size-2 rounded-full',
+                saveFailed ? 'bg-destructive' : 'bg-sage',
+              )}
+            />
             {saveFailed
-              ? 'Changes not saved — export your notes'
+              ? 'Changes not saved - export your notes'
               : 'Saved on this device'}
           </span>
         </header>
-        <div className="page-content">
-          <div className="page-heading">
+        <div className="mx-auto max-w-7xl px-5 py-8 sm:px-8 sm:py-10">
+          <div className="mb-8 flex flex-wrap items-end justify-between gap-4">
             <div>
-              <div className="eyebrow">
+              <p className="text-xs font-medium tracking-wide text-muted-foreground">
                 {new Date().toLocaleDateString(undefined, {
                   weekday: 'long',
                   month: 'long',
                   day: 'numeric',
-                })}
-                <span>✦</span>
-              </div>
-              <h1>
-                {active ? 'Session notes' : view}
-                <span className="heading-doodle">✧</span>
+                })}{' '}
+                <span className="text-sage">✦</span>
+              </p>
+              <h1 className="mt-2 font-serif text-4xl tracking-tight">
+                {active ? 'Session notes' : view}{' '}
+                <span className="text-sage">✧</span>
               </h1>
             </div>
-            <button
-              className="primary-button"
-              onClick={() => openDialog(view === 'To-dos' ? 'task' : 'session')}
-            >
-              <Plus size={18} />
-              {view === 'To-dos' ? 'New to-do' : 'New session'}
-            </button>
+            {!active && (
+              <Button
+                className="h-10 px-4 shadow-sm"
+                onClick={() =>
+                  openDialog(view === 'To-dos' ? 'task' : 'session')
+                }
+              >
+                <Plus data-icon="inline-start" size={18} />
+                {view === 'To-dos' ? 'New to-do' : 'New session'}
+              </Button>
+            )}
           </div>
           {active ? (
-            <section className="editor-paper">
-              <div className="editor-toolbar">
-                <button
-                  className="text-button"
-                  onClick={() => setActiveId(null)}
-                >
-                  <ArrowLeft size={16} />
-                  Back to sessions
-                </button>
-                <button className="text-button" onClick={exportNote}>
-                  <ArrowDownToLine size={16} />
-                  Export notes
-                </button>
-              </div>
-              <span className={`course-label ${active.color}`}>
-                {active.course}
-              </span>
-              <input
-                className="note-title"
-                aria-label="Session title"
-                value={active.title}
-                onChange={(event) => updateNote('title', event.target.value)}
-              />
-              <div className="session-meta">
-                {shortDate(active.date)}
-                <span>·</span>
-                {active.duration}
-                <span>·</span>Editable notes
-              </div>
-              <section
-                className="session-recorder"
-                aria-labelledby="recording-heading"
-              >
-                <div className="recorder-label">
-                  <span className="recorder-icon">
-                    <Mic size={19} />
-                  </span>
-                  <div>
-                    <h2 id="recording-heading">Catch this lecture</h2>
-                    <p>Recording will be available here soon.</p>
-                  </div>
-                </div>
-                <div className="recording-waveform" aria-hidden="true">
-                  {Array.from({ length: 25 }, (_, index) => (
-                    <i
-                      key={index}
-                      style={{ height: `${7 + ((index * 7) % 19)}px` }}
-                    />
-                  ))}
-                </div>
-                <span
-                  className="recording-timer"
-                  aria-label="Recording duration: zero minutes"
-                >
-                  00:00
-                </span>
-                <button
-                  className="record-placeholder-button"
-                  disabled
-                  title="Audio recording is coming soon"
-                >
-                  <Mic size={15} />
-                  Record<span>Coming soon</span>
-                </button>
-              </section>
-              <div className="session-writing-layout">
-                <section
-                  className="session-notes"
-                  aria-labelledby="notes-heading"
-                >
-                  <div className="writing-panel-heading">
-                    <h2 id="notes-heading">
-                      <PencilLine size={16} />
-                      Notes
-                    </h2>
-                  </div>
-                  <textarea
-                    className="notes-editor"
-                    aria-label="Session notes"
-                    placeholder="Write your session notes…"
-                    value={active.notes}
-                    onChange={(event) =>
-                      updateNote('notes', event.target.value)
-                    }
-                  />
-                </section>
-                <aside
-                  className="transcript-paper"
-                  aria-labelledby="transcript-heading"
-                >
-                  <div className="writing-panel-heading">
-                    <h2 id="transcript-heading">
-                      <FileText size={16} />
-                      Transcript
-                    </h2>
-                    <span className="coming-soon-label">Coming soon</span>
-                  </div>
-                  <div className="transcript-empty">
-                    <span className="transcript-empty-icon">
-                      <Headphones size={29} strokeWidth={1.4} />
-                      <span aria-hidden="true">✧</span>
+            <Editor
+              session={active}
+              updateNote={updateNote}
+              close={() => setActiveId(null)}
+              exportNote={exportNote}
+            />
+          ) : (
+            <div className="grid gap-8 xl:grid-cols-[minmax(0,1fr)_18rem]">
+              <section>
+                <div className="mb-4 flex items-center justify-between">
+                  <h2 className="font-serif text-2xl">
+                    {view === 'To-dos' ? 'Your to-do list' : 'Sessions'}{' '}
+                    <span className="ml-1 rounded-md bg-muted px-2 py-1 align-middle font-sans text-xs text-muted-foreground">
+                      {view === 'To-dos'
+                        ? notebook.tasks.length
+                        : notebook.sessions.length}
                     </span>
-                    <p>This session’s transcript will appear here.</p>
-                  </div>
-                  <div className="transcript-skeleton" aria-hidden="true">
-                    {[0, 1, 2].map((item) => (
-                      <div key={item}>
-                        <span>00:00</span>
-                        <div>
-                          <i />
-                          <i />
-                          <i />
-                        </div>
-                      </div>
+                  </h2>
+                </div>
+                <div className="mb-5 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                  <div
+                    aria-label="Filter by course"
+                    className="flex flex-wrap gap-1"
+                  >
+                    {courses.map((item) => (
+                      <Button
+                        className="h-8"
+                        key={item}
+                        size="sm"
+                        variant={course === item ? 'secondary' : 'ghost'}
+                        onClick={() => setCourse(item)}
+                      >
+                        {item === 'Computer science'
+                          ? 'CS'
+                          : item === 'Design studies'
+                            ? 'Design'
+                            : item}
+                      </Button>
                     ))}
                   </div>
-                </aside>
-              </div>
-            </section>
-          ) : (
-            <>
-              <div className="content-grid">
-                <section className="session-section">
-                  <div className="section-heading">
-                    <h2>
-                      {view === 'To-dos' ? 'Your to-do list' : 'Sessions'}
-                      <span>
-                        {view === 'To-dos'
-                          ? notebook.tasks.length
-                          : notebook.sessions.length}
-                      </span>
-                    </h2>
+                  <div className="relative w-full sm:w-60">
+                    <Search className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" />
+                    <Input
+                      className="pl-9"
+                      aria-label={
+                        view === 'To-dos' ? 'Search tasks' : 'Search sessions'
+                      }
+                      placeholder={
+                        view === 'To-dos'
+                          ? 'Search to-dos…'
+                          : 'Search sessions…'
+                      }
+                      value={query}
+                      onChange={(event) => setQuery(event.target.value)}
+                    />
                   </div>
-                  <div className="collection-controls">
-                    <div className="course-tabs" aria-label="Filter by course">
-                      {courses.map((item) => (
-                        <button
-                          key={item}
-                          className={course === item ? 'active' : ''}
-                          onClick={() => setCourse(item)}
-                        >
-                          {item === 'Computer science'
-                            ? 'CS'
-                            : item === 'Design studies'
-                              ? 'Design'
-                              : item}
-                        </button>
-                      ))}
-                    </div>
-                    <label className="search-field">
-                      <Search size={16} />
-                      <input
-                        aria-label={
-                          view === 'To-dos' ? 'Search tasks' : 'Search sessions'
-                        }
-                        placeholder={
-                          view === 'To-dos'
-                            ? 'Search to-dos…'
-                            : 'Search sessions…'
-                        }
-                        value={query}
-                        onChange={(event) => setQuery(event.target.value)}
+                </div>
+                {view === 'To-dos' ? (
+                  <div className="rounded-xl border border-border bg-card px-5 py-2 shadow-xs">
+                    <ul>{taskRows(tasks)}</ul>
+                    {!tasks.length && (
+                      <Empty
+                        icon={ListTodo}
+                        message="No to-dos match this view."
                       />
-                    </label>
+                    )}
+                    <Button
+                      className="my-3"
+                      size="sm"
+                      variant="ghost"
+                      onClick={() => openDialog('task')}
+                    >
+                      <Plus data-icon="inline-start" size={16} />
+                      Add to-do
+                    </Button>
                   </div>
-                  {view === 'To-dos' ? (
-                    <div className="task-list full-task-list">
-                      {taskRows(visibleTasks)}
-                      {!visibleTasks.length && (
-                        <div className="empty-state">
-                          <ListTodo />
-                          <p>No to-dos match this view.</p>
-                        </div>
-                      )}
+                ) : (
+                  <div className="grid gap-4 sm:grid-cols-2 2xl:grid-cols-3">
+                    {sessions.map((session) => (
                       <button
-                        className="text-button"
-                        onClick={() => openDialog('task')}
+                        className="group flex min-h-60 flex-col rounded-xl border border-border bg-card p-5 text-left shadow-xs transition hover:-translate-y-0.5 hover:border-primary/35 hover:shadow-sm focus-visible:ring-3 focus-visible:ring-ring/50"
+                        key={session.id}
+                        onClick={() => setActiveId(session.id)}
                       >
-                        <Plus size={16} />
-                        Add to-do
-                      </button>
-                    </div>
-                  ) : (
-                    <div className="session-grid">
-                      {filtered.map((session) => (
-                        <button
-                          className={`session-card ${session.color}`}
-                          key={session.id}
-                          onClick={() => setActiveId(session.id)}
-                        >
-                          <div className="card-top">
-                            <span className={`course-label ${session.color}`}>
-                              {session.course}
-                            </span>
-                            <ArrowUpRight size={17} />
-                          </div>
-                          <div className="card-illustration">
-                            <FileText size={29} strokeWidth={1.2} />
-                            <span>
-                              {session.color === 'sage'
-                                ? '✳'
-                                : session.color === 'pink'
-                                  ? '♡'
-                                  : '✧'}
-                            </span>
-                          </div>
-                          <h3>{session.title}</h3>
-                          <p>
-                            {session.notes
-                              .replace(/^Sample lecture notes\s*/, '')
-                              .trim()
-                              .slice(0, 85) || 'No notes yet.'}
-                          </p>
-                          <div className="card-footer">
-                            <span>{shortDate(session.date)}</span>
-                            <span>
-                              <Clock3 size={12} />
-                              {session.duration}
-                            </span>
-                          </div>
-                        </button>
-                      ))}
-                      {!filtered.length && (
-                        <div className="empty-state">
-                          <BookOpen />
-                          <p>
-                            {query
-                              ? 'No sessions match your search.'
-                              : 'Create a session to add your first notes.'}
-                          </p>
-                          <button
-                            className="text-button"
-                            onClick={() => openDialog('session')}
-                          >
-                            <Plus size={16} />
-                            New session
-                          </button>
+                        <div className="flex items-start justify-between gap-3">
+                          <Badge color={session.color}>{session.course}</Badge>
+                          <ArrowUpRight
+                            className="text-muted-foreground transition group-hover:text-primary"
+                            size={18}
+                          />
                         </div>
-                      )}
-                    </div>
-                  )}
-                </section>
-                {view !== 'To-dos' && (
-                  <aside className="right-column">
-                    <section className="todo-paper">
-                      <div className="washi-tape" aria-hidden="true" />
-                      <div className="section-heading">
-                        <h2>
-                          To-dos <span>♡</span>
-                        </h2>
-                        <button
-                          className="icon-button"
-                          aria-label="View all to-dos"
-                          onClick={() => navigate('To-dos')}
-                        >
-                          <MoreHorizontal size={20} />
-                        </button>
-                      </div>
-                      <div className="task-list">
-                        {taskRows(notebook.tasks.slice(0, 4))}
-                      </div>
-                      <button
-                        className="text-button"
-                        onClick={() => openDialog('task')}
-                      >
-                        <Plus size={15} />
-                        Add to-do
-                      </button>
-                      <div className="task-progress">
-                        <div>
-                          <span>
-                            {done} of {notebook.tasks.length} done
+                        <div className="mt-5 flex size-11 items-center justify-center rounded-xl bg-muted text-sage">
+                          <FileText size={25} strokeWidth={1.4} />
+                        </div>
+                        <h3 className="mt-4 font-serif text-lg leading-6">
+                          {session.title}
+                        </h3>
+                        <p className="mt-2 line-clamp-2 text-sm leading-6 text-muted-foreground">
+                          {session.notes
+                            .replace(/^Sample lecture notes\s*/, '')
+                            .trim()
+                            .slice(0, 110) || 'No notes yet.'}
+                        </p>
+                        <div className="mt-auto flex items-center justify-between border-t border-border pt-3 text-xs text-muted-foreground">
+                          <span>{shortDate(session.date)}</span>
+                          <span className="flex items-center gap-1">
+                            <Clock3 size={13} />
+                            {session.duration}
                           </span>
                         </div>
-                        <progress
-                          aria-label="Completed tasks"
-                          value={done}
-                          max={notebook.tasks.length || 1}
-                        />
-                      </div>
-                    </section>
-                  </aside>
+                      </button>
+                    ))}
+                    {!sessions.length && (
+                      <Empty
+                        icon={BookOpen}
+                        message={
+                          query
+                            ? 'No sessions match your search.'
+                            : 'Create a session to add your first notes.'
+                        }
+                        action={() => openDialog('session')}
+                      />
+                    )}
+                  </div>
                 )}
-              </div>
+              </section>
+              {view !== 'To-dos' && (
+                <aside className="relative rounded-xl border border-warning/25 bg-warning/10 p-5 shadow-xs">
+                  <div className="washi-tape" aria-hidden="true" />
+                  <div className="flex items-center justify-between">
+                    <h2 className="font-serif text-xl text-warning-foreground">
+                      To-dos <span>♡</span>
+                    </h2>
+                    <Button
+                      aria-label="View all to-dos"
+                      size="icon-sm"
+                      variant="ghost"
+                      onClick={() => navigate('To-dos')}
+                    >
+                      <MoreHorizontal size={19} />
+                    </Button>
+                  </div>
+                  <ul className="mt-3">
+                    {taskRows(notebook.tasks.slice(0, 4))}
+                  </ul>
+                  <Button
+                    className="mt-2"
+                    size="sm"
+                    variant="ghost"
+                    onClick={() => openDialog('task')}
+                  >
+                    <Plus data-icon="inline-start" size={15} />
+                    Add to-do
+                  </Button>
+                  <div className="mt-5 border-t border-warning/25 pt-4">
+                    <p className="text-xs text-warning-foreground">
+                      {done} of {notebook.tasks.length} done
+                    </p>
+                    <progress
+                      aria-label="Completed tasks"
+                      className="mt-2 h-1.5 w-full accent-primary"
+                      max={notebook.tasks.length || 1}
+                      value={done}
+                    />
+                  </div>
+                </aside>
+              )}
               {notebook.sessions.some((session) =>
                 session.id.startsWith('sample-'),
               ) && (
-                <footer className="page-footer">
+                <footer className="text-xs text-muted-foreground xl:col-span-2">
                   Includes sample sessions.
                 </footer>
               )}
-            </>
+            </div>
           )}
         </div>
       </main>
-      <dialog
-        ref={dialogRef}
-        className="notebook-dialog"
-        aria-labelledby="dialog-title"
-        onCancel={() => setDialog(null)}
+      <Dialog
+        open={Boolean(dialog)}
+        onOpenChange={(open) => !open && setDialog(null)}
       >
-        <form onSubmit={saveDialog}>
-          <button
-            type="button"
-            className="dialog-close icon-button"
-            aria-label="Close dialog"
-            onClick={() => setDialog(null)}
-          >
-            <X size={20} />
-          </button>
-          <span className="dialog-flower">
-            <Flower2 size={32} />
-          </span>
-          <h2 id="dialog-title">
-            {dialog === 'settings'
-              ? 'Settings'
-              : dialog === 'task'
-                ? 'New to-do'
-                : 'New session'}
-          </h2>
-          {dialog === 'session' && (
-            <p>Recording and transcription are coming soon.</p>
-          )}
-          <label>
-            {dialog === 'settings'
-              ? 'Your name'
-              : dialog === 'task'
-                ? 'What would you like to do?'
-                : 'Session title'}
-            <input
-              required
-              maxLength={120}
-              value={title}
-              onChange={(event) => setTitle(event.target.value)}
-              placeholder={
-                dialog === 'settings'
-                  ? 'Your name'
-                  : dialog === 'task'
-                    ? 'e.g. Review this week’s notes'
-                    : 'e.g. Introduction to algorithms'
-              }
-            />
-          </label>
-          {dialog !== 'settings' && (
-            <label>
-              Course
-              <select
-                value={newCourse}
-                onChange={(event) =>
-                  setNewCourse(event.target.value as typeof newCourse)
+        <DialogContent
+          className="max-w-md border-border bg-popover p-7"
+          showCloseButton
+        >
+          <DialogHeader>
+            <Flower2 className="size-8 text-sage" />
+            <DialogTitle className="font-serif text-3xl font-normal">
+              {dialogTitle}
+            </DialogTitle>
+            {dialog === 'session' && (
+              <DialogDescription>
+                Recording and transcription are coming soon.
+              </DialogDescription>
+            )}
+          </DialogHeader>
+          <form className="grid gap-5" onSubmit={saveDialog}>
+            <label className="grid gap-2 text-sm font-medium">
+              {dialog === 'settings'
+                ? 'Your name'
+                : dialog === 'task'
+                  ? 'What would you like to do?'
+                  : 'Session title'}
+              <Input
+                required
+                maxLength={120}
+                value={title}
+                onChange={(event) => setTitle(event.target.value)}
+                placeholder={
+                  dialog === 'settings'
+                    ? 'Your name'
+                    : dialog === 'task'
+                      ? 'e.g. Review this week’s notes'
+                      : 'e.g. Introduction to algorithms'
                 }
-              >
-                {courses.slice(1).map((item) => (
-                  <option key={item}>{item}</option>
-                ))}
-              </select>
+              />
             </label>
-          )}
-          <button
-            className="primary-button"
-            type="submit"
-            disabled={!title.trim()}
-          >
-            {dialog === 'settings'
-              ? 'Save changes'
-              : dialog === 'task'
-                ? 'Add to-do'
-                : 'Create session'}
-            <ArrowUpRight size={17} />
-          </button>
-        </form>
-      </dialog>
+            {dialog !== 'settings' && (
+              <label className="grid gap-2 text-sm font-medium">
+                Course
+                <Select
+                  value={newCourse}
+                  onValueChange={(value) =>
+                    setNewCourse(value as typeof newCourse)
+                  }
+                >
+                  <SelectTrigger className="w-full bg-card">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {courses.slice(1).map((item) => (
+                      <SelectItem key={item} value={item}>
+                        {item}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </label>
+            )}
+            <Button
+              className="mt-2 h-10"
+              disabled={!title.trim()}
+              type="submit"
+            >
+              {dialog === 'settings'
+                ? 'Save changes'
+                : dialog === 'task'
+                  ? 'Add to-do'
+                  : 'Create session'}
+              <ArrowUpRight data-icon="inline-end" size={17} />
+            </Button>
+          </form>
+        </DialogContent>
+      </Dialog>
       {message && (
-        <div className="toast" role="status">
+        <div
+          className="fixed right-5 bottom-5 z-50 flex max-w-sm items-center gap-4 rounded-xl border border-border bg-popover p-4 text-sm shadow-lg"
+          role="status"
+        >
           {message}
-          <button aria-label="Dismiss message" onClick={() => setMessage('')}>
+          <Button
+            aria-label="Dismiss message"
+            className="ml-auto"
+            size="icon-xs"
+            variant="ghost"
+            onClick={() => setMessage('')}
+          >
             <X size={16} />
-          </button>
+          </Button>
         </div>
       )}
     </div>
+  );
+}
+
+function Badge({
+  color,
+  children,
+}: {
+  color: Color;
+  children: React.ReactNode;
+}) {
+  return (
+    <span
+      className={cn(
+        'rounded-md border px-2 py-1 text-xs font-medium',
+        colorClasses[color],
+      )}
+    >
+      {children}
+    </span>
+  );
+}
+function Empty({
+  icon: Icon,
+  message,
+  action,
+}: {
+  icon: typeof BookOpen;
+  message: string;
+  action?: () => void;
+}) {
+  return (
+    <div className="col-span-full flex min-h-55 flex-col items-center justify-center rounded-xl border border-dashed border-border bg-card p-6 text-center">
+      <Icon className="text-sage" size={30} strokeWidth={1.4} />
+      <p className="mt-3 text-sm text-muted-foreground">{message}</p>
+      {action && (
+        <Button className="mt-3" size="sm" variant="ghost" onClick={action}>
+          <Plus data-icon="inline-start" size={16} />
+          New session
+        </Button>
+      )}
+    </div>
+  );
+}
+function Editor({
+  session,
+  updateNote,
+  close,
+  exportNote,
+}: {
+  session: Session;
+  updateNote: (field: 'title' | 'notes', value: string) => void;
+  close: () => void;
+  exportNote: () => void;
+}) {
+  return (
+    <section className="rounded-xl border border-border bg-card p-5 shadow-xs sm:p-8">
+      <div className="mb-6 flex flex-wrap justify-between gap-2">
+        <Button variant="ghost" onClick={close}>
+          <ArrowLeft data-icon="inline-start" size={16} />
+          Back to sessions
+        </Button>
+        <Button variant="ghost" onClick={exportNote}>
+          <ArrowDownToLine data-icon="inline-start" size={16} />
+          Export notes
+        </Button>
+      </div>
+      <Badge color={session.color}>{session.course}</Badge>
+      <Input
+        className="mt-3 h-auto border-0 px-0 font-serif text-3xl font-medium shadow-none focus-visible:ring-0"
+        aria-label="Session title"
+        value={session.title}
+        onChange={(event) => updateNote('title', event.target.value)}
+      />
+      <p className="mt-2 text-xs text-muted-foreground">
+        {shortDate(session.date)} · {session.duration} · Editable notes
+      </p>
+      <section
+        aria-labelledby="recording-heading"
+        className="mt-7 flex flex-wrap items-center gap-4 rounded-xl border border-sage/20 bg-sage/10 p-4"
+      >
+        <span className="grid size-10 place-items-center rounded-full bg-sage/15 text-sage">
+          <Mic size={19} />
+        </span>
+        <div className="mr-auto">
+          <h2 id="recording-heading" className="font-serif text-lg">
+            Catch this lecture
+          </h2>
+          <p className="mt-1 text-xs text-muted-foreground">
+            Recording will be available here soon.
+          </p>
+        </div>
+        <span
+          aria-label="Recording duration: zero minutes"
+          className="font-mono text-sm text-muted-foreground"
+        >
+          00:00
+        </span>
+        <Button disabled size="sm">
+          <Mic data-icon="inline-start" size={15} />
+          Record
+        </Button>
+      </section>
+      <div className="mt-7 grid gap-7 lg:grid-cols-[minmax(0,1fr)_minmax(16rem,.65fr)]">
+        <section aria-labelledby="notes-heading">
+          <h2
+            id="notes-heading"
+            className="mb-3 flex items-center gap-2 font-serif text-lg"
+          >
+            <PencilLine size={16} className="text-sage" />
+            Notes
+          </h2>
+          <Textarea
+            className="paper-lines min-h-105 resize-y border-0 bg-transparent px-2 py-0 leading-8 shadow-none focus-visible:ring-0"
+            aria-label="Session notes"
+            placeholder="Write your session notes…"
+            value={session.notes}
+            onChange={(event) => updateNote('notes', event.target.value)}
+          />
+        </section>
+        <aside
+          aria-labelledby="transcript-heading"
+          className="rounded-xl border border-lavender/25 bg-lavender/10 p-5"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <h2
+              id="transcript-heading"
+              className="flex items-center gap-2 font-serif text-lg text-lavender"
+            >
+              <FileText size={16} />
+              Transcript
+            </h2>
+            <span className="rounded bg-lavender/15 px-2 py-1 text-[10px] font-medium text-lavender">
+              Coming soon
+            </span>
+          </div>
+          <div className="flex min-h-55 flex-col items-center justify-center text-center">
+            <span className="grid size-14 place-items-center rounded-full bg-lavender/15 text-lavender">
+              <Headphones size={27} />
+            </span>
+            <p className="mt-4 max-w-48 text-sm leading-6 text-muted-foreground">
+              This session's transcript will appear here.
+            </p>
+          </div>
+        </aside>
+      </div>
+    </section>
   );
 }
