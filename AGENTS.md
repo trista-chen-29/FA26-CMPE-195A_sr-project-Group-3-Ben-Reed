@@ -101,6 +101,7 @@ contextBridge.exposeInMainWorld('api', { invoke: ipcRenderer.invoke });
 ## Code style
 
 - oxfmt (single quotes, 80 columns) and oxlint. Format only the files you change: several template files are unformatted, so leave them out of unrelated PRs.
+- For frontend changes, use Tailwind CSS for styling and reuse or add shadcn/Base UI components before creating custom controls.
 - TypeScript without `any`; the `@/` alias maps to `src/`.
 - Comments explain _why_, not _what_.
 - Every control is keyboard-reachable and has an accessible name.
