@@ -2,8 +2,15 @@ import { app, BrowserWindow } from 'electron';
 import path from 'node:path';
 import started from 'electron-squirrel-startup';
 
+import { registerIpc } from './main/ipc';
+import { CatchStore } from './main/storage/store';
+
 // Handle creating/removing shortcuts on Windows when installing/uninstalling.
 if (started) {
+  app.quit();
+}
+
+if (!app.requestSingleInstanceLock()) {
   app.quit();
 }
 
@@ -18,7 +25,17 @@ const createWindow = () => {
     title: 'Catch — your little study space',
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
     },
+  });
+
+  mainWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  mainWindow.webContents.on('will-navigate', (event, url) => {
+    const permitted =
+      url.startsWith('file:') || url.startsWith('http://localhost:');
+    if (!permitted) event.preventDefault();
   });
 
   // and load the index.html of the app.
@@ -34,7 +51,9 @@ const createWindow = () => {
 // This method will be called when Electron has finished
 // initialization and is ready to create browser windows.
 // Some APIs can only be used after this event occurs.
-app.whenReady().then(() => {
+app.whenReady().then(async () => {
+  const store = await CatchStore.open(app.getPath('userData'));
+  registerIpc(store);
   createWindow();
 
   // On OS X it's common to re-create a window in the app when the
