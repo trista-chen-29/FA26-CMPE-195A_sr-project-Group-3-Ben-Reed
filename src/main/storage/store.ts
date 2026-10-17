@@ -51,6 +51,26 @@ type TaskRow = {
   position: number;
 };
 
+type PersistDatabase = (data: Uint8Array, paths: StoragePaths) => Promise<void>;
+
+type CatchStoreOptions = {
+  persistDatabase?: PersistDatabase;
+};
+
+async function writeDatabaseFile(
+  data: Uint8Array,
+  paths: StoragePaths,
+): Promise<void> {
+  const temporary = `${paths.database}.tmp`;
+  try {
+    await writeFile(temporary, data);
+    await rename(temporary, paths.database);
+  } catch {
+    await rm(temporary, { force: true });
+    throw new StorageError('STORAGE_FAILED', 'Changes could not be saved.');
+  }
+}
+
 export class StorageError extends Error {
   constructor(
     readonly code: AppError['code'],
@@ -65,9 +85,15 @@ export class CatchStore {
     private database: Database,
     readonly paths: StoragePaths,
     private readonly partials = new Map<string, PartialAudio>(),
+    private readonly persistDatabase: PersistDatabase = writeDatabaseFile,
   ) {}
 
-  static async open(root: string): Promise<CatchStore> {
+  private writeTail = Promise.resolve();
+
+  static async open(
+    root: string,
+    options: CatchStoreOptions = {},
+  ): Promise<CatchStore> {
     const paths = storagePaths(root);
     await ensureStoragePaths(paths);
     const SQL = await inlineInitSqlJs();
@@ -82,7 +108,12 @@ export class CatchStore {
         );
       }
     }
-    const store = new CatchStore(new SQL.Database(data), paths);
+    const store = new CatchStore(
+      new SQL.Database(data),
+      paths,
+      new Map(),
+      options.persistDatabase,
+    );
     store.migrate();
     await store.persist();
     return store;
@@ -98,6 +129,10 @@ export class CatchStore {
   }
 
   async getRecording(id: string): Promise<Recording | null> {
+    return this.readRecording(id);
+  }
+
+  private readRecording(id: string): Recording | null {
     const row = this.one<RecordingRow>(
       `SELECT id, title, started_at, time_zone, duration_ms, audio_mime_type,
               audio_byte_length, transcript, status, error_code, error_message,
@@ -131,16 +166,15 @@ export class CatchStore {
   }
 
   async updateRecording(input: RecordingUpdate): Promise<Recording> {
-    const current = await this.getRecording(input.id);
-    if (!current) throw new StorageError('NOT_FOUND', 'Recording not found.');
-    if (current.revision !== input.baseRevision) {
-      throw new StorageError(
-        'CONFLICT',
-        'Recording changed since it was loaded.',
-      );
-    }
-
     await this.transaction(() => {
+      const current = this.readRecording(input.id);
+      if (!current) throw new StorageError('NOT_FOUND', 'Recording not found.');
+      if (current.revision !== input.baseRevision) {
+        throw new StorageError(
+          'CONFLICT',
+          'Recording changed since it was loaded.',
+        );
+      }
       this.database.run(
         `UPDATE recordings
          SET title = ?, transcript = ?, status = ?, error_code = ?,
@@ -385,7 +419,13 @@ export class CatchStore {
     }
   }
 
-  private async transaction(operation: () => void): Promise<void> {
+  private transaction(operation: () => void): Promise<void> {
+    const next = this.writeTail.then(() => this.runTransaction(operation));
+    this.writeTail = next.catch(() => undefined);
+    return next;
+  }
+
+  private async runTransaction(operation: () => void): Promise<void> {
     const before = this.database.export();
     try {
       this.database.run('BEGIN IMMEDIATE');
@@ -407,14 +447,7 @@ export class CatchStore {
   }
 
   private async persist(): Promise<void> {
-    const temporary = `${this.paths.database}.tmp`;
-    try {
-      await writeFile(temporary, Buffer.from(this.database.export()));
-      await rename(temporary, this.paths.database);
-    } catch {
-      await rm(temporary, { force: true });
-      throw new StorageError('STORAGE_FAILED', 'Changes could not be saved.');
-    }
+    await this.persistDatabase(this.database.export(), this.paths);
   }
 
   private rows<T>(sql: string, parameters: Array<string | number> = []): T[] {

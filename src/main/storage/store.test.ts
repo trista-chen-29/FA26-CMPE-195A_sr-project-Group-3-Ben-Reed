@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -41,6 +41,15 @@ afterEach(async () => {
 });
 
 describe('CatchStore', () => {
+  it('creates first-run preferences with safe defaults', async () => {
+    const store = await storeInTemporaryDirectory();
+
+    expect(await store.getPreferences()).toEqual({
+      consentAccepted: false,
+      liveTranscript: false,
+    });
+  });
+
   it('persists recordings, tasks, and preferences across a reopen', async () => {
     const store = await storeInTemporaryDirectory();
     const created = await recording(store);
@@ -105,6 +114,74 @@ describe('CatchStore', () => {
     expect((await store.getRecording(created.id))?.transcript).toBe(
       saved.transcript,
     );
+  });
+
+  it('serializes concurrent edits and rejects a foreign recording reference', async () => {
+    const store = await storeInTemporaryDirectory();
+    const created = await recording(store);
+
+    const [first, second] = await Promise.allSettled([
+      store.updateRecording({
+        id: created.id,
+        baseRevision: created.revision,
+        transcript: 'First editor',
+      }),
+      store.updateRecording({
+        id: created.id,
+        baseRevision: created.revision,
+        transcript: 'Second editor',
+      }),
+    ]);
+    expect(
+      [first, second].filter(({ status }) => status === 'fulfilled'),
+    ).toHaveLength(1);
+    expect(
+      [first, second].filter(({ status }) => status === 'rejected'),
+    ).toHaveLength(1);
+
+    await expect(
+      store.updateRecording({
+        id: 'recording-does-not-exist',
+        baseRevision: 0,
+        tasks: [
+          {
+            id: 'task-0003',
+            title: 'Synthetic task',
+            deadline: null,
+            completed: false,
+            origin: 'manual',
+          },
+        ],
+      }),
+    ).rejects.toMatchObject<Partial<StorageError>>({ code: 'NOT_FOUND' });
+  });
+
+  it('restores the prior database state when an atomic write fails', async () => {
+    const store = await storeInTemporaryDirectory();
+    const created = await recording(store);
+    const root = store.paths.root;
+    let writes = 0;
+    const failingStore = await CatchStore.open(root, {
+      persistDatabase: async (data, paths) => {
+        if (writes++ === 0) {
+          await writeFile(paths.database, data);
+          return;
+        }
+        throw new Error('Synthetic disk failure');
+      },
+    });
+
+    await expect(
+      failingStore.updateRecording({
+        id: created.id,
+        baseRevision: created.revision,
+        transcript: 'This must not persist',
+      }),
+    ).rejects.toMatchObject<Partial<StorageError>>({ code: 'STORAGE_FAILED' });
+
+    expect((await failingStore.getRecording(created.id))?.transcript).toBe('');
+    const reopened = await CatchStore.open(root);
+    expect((await reopened.getRecording(created.id))?.transcript).toBe('');
   });
 
   it('requires ordered chunks and never creates a session after cancellation', async () => {
