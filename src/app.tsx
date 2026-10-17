@@ -38,6 +38,7 @@ import {
 } from './components/ui/select';
 import { Textarea } from './components/ui/textarea';
 import { cn } from './lib/utils';
+import { RecordingWorkspace } from './workspace/recording-workspace';
 
 type Course = 'All courses' | 'Computer science' | 'Design studies' | 'General';
 type Color = 'sage' | 'pink' | 'lavender';
@@ -53,6 +54,7 @@ type Session = {
 type Task = { id: string; title: string; course: string; done: boolean };
 type Notebook = { sessions: Session[]; tasks: Task[]; name: string };
 type DialogKind = 'session' | 'task' | 'settings' | null;
+type View = 'Recording workspace' | 'My notebook' | 'To-dos';
 
 const storageKey = 'catch-notebook-v1';
 const courses: Course[] = [
@@ -151,7 +153,7 @@ const colorFor = (course: Exclude<Course, 'All courses'>): Color =>
 
 export default function App() {
   const [notebook, setNotebook] = useState<Notebook>(loadNotebook);
-  const [view, setView] = useState<'My notebook' | 'To-dos'>('My notebook');
+  const [view, setView] = useState<View>('Recording workspace');
   const [course, setCourse] = useState<Course>('All courses');
   const [query, setQuery] = useState('');
   const [activeId, setActiveId] = useState<string | null>(null);
@@ -195,7 +197,7 @@ export default function App() {
     return () => clearTimeout(timeout);
   }, [message]);
 
-  const navigate = (next: 'My notebook' | 'To-dos') => {
+  const navigate = (next: View) => {
     setView(next);
     setActiveId(null);
     setQuery('');
@@ -333,6 +335,7 @@ export default function App() {
         </p>
         <nav aria-label="Main navigation" className="mt-3 grid gap-1">
           {[
+            { name: 'Recording workspace' as const, icon: Mic },
             { name: 'My notebook' as const, icon: BookOpen },
             { name: 'To-dos' as const, icon: ListTodo },
           ].map(({ name, icon: Icon }) => (
@@ -365,7 +368,7 @@ export default function App() {
                 variant={course === item ? 'secondary' : 'ghost'}
                 onClick={() => {
                   setCourse(course === item ? 'All courses' : item);
-                  setActiveId(null);
+                  navigate('My notebook');
                 }}
               >
                 <span
@@ -412,19 +415,27 @@ export default function App() {
           <span
             className={cn(
               'flex items-center gap-2 text-xs',
-              saveFailed ? 'text-destructive' : 'text-muted-foreground',
+              view !== 'Recording workspace' && saveFailed
+                ? 'text-destructive'
+                : 'text-muted-foreground',
             )}
             role="status"
           >
             <span
               className={cn(
                 'size-2 rounded-full',
-                saveFailed ? 'bg-destructive' : 'bg-sage',
+                view !== 'Recording workspace' && saveFailed
+                  ? 'bg-destructive'
+                  : 'bg-sage',
               )}
             />
-            {saveFailed
-              ? 'Changes not saved - export your notes'
-              : 'Saved on this device'}
+            {view === 'Recording workspace'
+              ? window.api
+                ? 'Local workspace'
+                : 'Sample workspace · in memory'
+              : saveFailed
+                ? 'Changes not saved - export your notes'
+                : 'Saved on this device'}
           </span>
         </header>
         <div className="mx-auto max-w-7xl px-5 py-8 sm:px-8 sm:py-10">
@@ -443,7 +454,7 @@ export default function App() {
                 <span className="text-sage">✧</span>
               </h1>
             </div>
-            {!active && (
+            {!active && view !== 'Recording workspace' && (
               <Button
                 className="h-10 px-4 shadow-sm"
                 onClick={() =>
@@ -455,7 +466,9 @@ export default function App() {
               </Button>
             )}
           </div>
-          {active ? (
+          {view === 'Recording workspace' ? (
+            <RecordingWorkspace />
+          ) : active ? (
             <Editor
               session={active}
               updateNote={updateNote}
