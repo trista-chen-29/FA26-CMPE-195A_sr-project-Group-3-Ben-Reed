@@ -1,0 +1,84 @@
+# Recording workspace and first-run consent (#2)
+
+This feature adds a recording workspace beside the existing notebook. It covers
+issue #2's recorder layout, transcript/tasks/history, idle/recording/processing
+and empty states, and accessible first-run recording consent.
+
+## Scope and dependency
+
+The workspace uses shared recording/task types and the mock API from
+[PR #88](https://github.com/SJSU-CMPE-195/FA26-CMPE-195A_sr-project-Group-3-Ben-Reed/pull/88).
+#88 and the frontend refactor in #91 are merged into `main`. Review this feature
+as a three-PR stack: #92 adds consent and preview foundations, #93 adds the
+workspace UI, and #90 integrates it into the app. Merge them in that order;
+only #90 closes issue #2 after the full feature reaches `main`.
+This feature changes no shared contracts, dependencies, CI, Electron security,
+main-process or preload code.
+
+Preview controls change React state only. They never call audio capture,
+recording persistence, task updates, deletion, inference or model downloads.
+Transcript, task and history content is synthetic and read-only. Mock recording
+results reset when leaving the workspace or reloading. The only preference
+saved by this feature is consent, under `catch-workspace-consent-v1` in the
+preview. With a real `window.api`, preferences and history use the shared API;
+synthetic recording controls are disabled.
+
+Real recording, SQLite storage, Whisper, task editing, model selection and
+classroom trials belong to their respective issues.
+
+## Consent and layout
+
+Minimum desktop window size: **720 × 600 pixels**, matching `src/main.ts`.
+Panels stack in narrow windows; the recorder and its status stay visible while
+scrolling. The processing indicator respects reduced-motion preferences.
+
+The consent notice explains microphone use, local storage, the planned deletion
+control, and initial model download versus audio upload. It does not claim that
+deletion is already available. Acceptance requires a checkbox, a successful
+preference save, and a separate start action. Opening or accepting the notice
+requests no microphone permission.
+
+Focus enters the notice heading. Tab/Shift+Tab stay inside the modal, and closing
+returns focus to its opener. Escape and **Not now** dismiss without consent;
+starting afterward reopens the notice. Unreadable preferences or failed saves
+block recording. Dismissal is blocked while a save is pending. Stored consent is
+rechecked when starting, including external changes to preview storage.
+
+## Review
+
+1. Open Catch, read the notice, and try Tab, Shift+Tab and Escape.
+2. Attempt to start after dismissing; verify consent opens again.
+3. Accept explicitly. Verify focus returns without starting a recording.
+4. Start the preview, cancel, then start again and stop. Check recording and
+   processing status; choose **Finish sample processing** to view sample results.
+5. Select history and **New lecture**. Verify transcript/tasks are read-only
+   and no deletion control exists.
+6. Check the minimum size and desktop size, including scrolling and keyboard use.
+7. Reload to check consent persistence. Check the original notebook's sessions,
+   notes, search, course filters, tasks and settings.
+
+## Verification
+
+Run `npm test`, `npm run typecheck`, `npx oxlint`,
+`npx oxfmt --check src/app.tsx src/app.test.tsx src/workspace docs/workspace-consent.md`,
+and `npm run package`. Use `npm start` for UI review.
+
+Verified on October 16, 2026:
+
+- **46 tests passed**: 31 workspace/consent tests, five notebook regression
+  tests, and ten unchanged foundation tests.
+- Workspace tests also cover consent accepted outside the current view, leaving
+  a real processing record without mutation, and resetting the lecture title.
+- Tests include delayed/rejected/failed consent saves, preference read failures,
+  keyboard focus, loading and history failures, read-only task display, local
+  preview states, timer cleanup and absence of audio/storage mutation calls.
+  The simulated 75-minute clock verifies timer display only.
+- TypeScript, oxlint and feature-file formatting checks pass.
+- Browser checks at 720×600 and 1360×900 pass: no horizontal overflow, responsive
+  panels, sticky recording status, consent gating and mock state transitions.
+  No browser console warnings/errors were observed.
+- The macOS arm64 package builds; Electron keyboard behavior was also checked.
+- Full `npm run lint` passes.
+
+Windows/Linux and screen-reader checks remain unverified. No real microphone,
+model, database or long recording was tested; those implementations are outside #2.
