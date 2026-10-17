@@ -1,0 +1,462 @@
+import { appendFile, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import path from 'node:path';
+import inlineInitSqlJs, { type Database } from 'sql.js/dist/sql-wasm-inline.js';
+
+import {
+  defaultPreferences,
+  type AppError,
+  type AudioAppend,
+  type AudioBegin,
+  type AudioFinalize,
+  type AudioRead,
+  type Preferences,
+  type PreferencesPatch,
+  type Recording,
+  type RecordingSummary,
+  type RecordingUpdate,
+  type StorageInfo,
+} from '../../shared/contracts';
+import { ensureStoragePaths, storagePaths, type StoragePaths } from './paths';
+
+type PartialAudio = {
+  mimeType: string;
+  nextSequence: number;
+  path: string;
+  startedAt: number;
+  timeZone: string;
+};
+
+type RecordingRow = {
+  id: string;
+  title: string;
+  started_at: number;
+  time_zone: string;
+  duration_ms: number;
+  audio_mime_type: string;
+  audio_byte_length: number;
+  transcript: string;
+  status: Recording['status'];
+  error_code: AppError['code'] | null;
+  error_message: string | null;
+  revision: number;
+};
+
+type TaskRow = {
+  id: string;
+  title: string;
+  deadline_date: string | null;
+  deadline_time: string | null;
+  completed: number;
+  origin: 'manual' | 'extracted';
+  position: number;
+};
+
+export class StorageError extends Error {
+  constructor(
+    readonly code: AppError['code'],
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
+export class CatchStore {
+  private constructor(
+    private database: Database,
+    readonly paths: StoragePaths,
+    private readonly partials = new Map<string, PartialAudio>(),
+  ) {}
+
+  static async open(root: string): Promise<CatchStore> {
+    const paths = storagePaths(root);
+    await ensureStoragePaths(paths);
+    const SQL = await inlineInitSqlJs();
+    let data: Uint8Array | undefined;
+    try {
+      data = new Uint8Array(await readFile(paths.database));
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+        throw new StorageError(
+          'STORAGE_FAILED',
+          'Storage could not be opened.',
+        );
+      }
+    }
+    const store = new CatchStore(new SQL.Database(data), paths);
+    store.migrate();
+    await store.persist();
+    return store;
+  }
+
+  async listRecordings(): Promise<RecordingSummary[]> {
+    return this.rows<RecordingRow>(
+      `SELECT id, title, started_at, time_zone, duration_ms, audio_mime_type,
+              audio_byte_length, transcript, status, error_code, error_message,
+              revision
+       FROM recordings ORDER BY started_at DESC`,
+    ).map((row) => this.summary(row));
+  }
+
+  async getRecording(id: string): Promise<Recording | null> {
+    const row = this.one<RecordingRow>(
+      `SELECT id, title, started_at, time_zone, duration_ms, audio_mime_type,
+              audio_byte_length, transcript, status, error_code, error_message,
+              revision
+       FROM recordings WHERE id = ?`,
+      [id],
+    );
+    if (!row) return null;
+    return {
+      ...this.summary(row),
+      audio: {
+        mimeType: row.audio_mime_type,
+        byteLength: row.audio_byte_length,
+      },
+      transcript: row.transcript,
+      tasks: this.rows<TaskRow>(
+        `SELECT id, title, deadline_date, deadline_time, completed, origin, position
+         FROM tasks WHERE recording_id = ? ORDER BY position ASC`,
+        [id],
+      ).map((task) => ({
+        id: task.id,
+        title: task.title,
+        deadline:
+          task.deadline_date === null
+            ? null
+            : { date: task.deadline_date, time: task.deadline_time },
+        completed: task.completed === 1,
+        origin: task.origin,
+      })),
+    };
+  }
+
+  async updateRecording(input: RecordingUpdate): Promise<Recording> {
+    const current = await this.getRecording(input.id);
+    if (!current) throw new StorageError('NOT_FOUND', 'Recording not found.');
+    if (current.revision !== input.baseRevision) {
+      throw new StorageError(
+        'CONFLICT',
+        'Recording changed since it was loaded.',
+      );
+    }
+
+    await this.transaction(() => {
+      this.database.run(
+        `UPDATE recordings
+         SET title = ?, transcript = ?, status = ?, error_code = ?,
+             error_message = ?, revision = ?
+         WHERE id = ?`,
+        [
+          input.title ?? current.title,
+          input.transcript ?? current.transcript,
+          input.status ?? current.status,
+          input.error === undefined
+            ? (current.error?.code ?? null)
+            : (input.error?.code ?? null),
+          input.error === undefined
+            ? (current.error?.message ?? null)
+            : (input.error?.message ?? null),
+          current.revision + 1,
+          input.id,
+        ],
+      );
+      if (input.tasks) {
+        this.database.run('DELETE FROM tasks WHERE recording_id = ?', [
+          input.id,
+        ]);
+        input.tasks.forEach((task, position) => {
+          this.database.run(
+            `INSERT INTO tasks
+             (id, recording_id, title, deadline_date, deadline_time, completed,
+              origin, position)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+            [
+              task.id,
+              input.id,
+              task.title,
+              task.deadline?.date ?? null,
+              task.deadline?.time ?? null,
+              task.completed ? 1 : 0,
+              task.origin,
+              position,
+            ],
+          );
+        });
+      }
+    });
+    const updated = await this.getRecording(input.id);
+    if (!updated)
+      throw new StorageError('STORAGE_FAILED', 'Recording could not be saved.');
+    return updated;
+  }
+
+  async deleteRecording(id: string): Promise<void> {
+    const recording = await this.getRecording(id);
+    if (!recording) return;
+    const audioPath = this.audioPath(id, recording.audio.mimeType);
+    try {
+      await rm(audioPath);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+        throw new StorageError(
+          'STORAGE_FAILED',
+          'Recording audio could not be removed.',
+        );
+      }
+    }
+    await this.transaction(() => {
+      this.database.run('DELETE FROM recordings WHERE id = ?', [id]);
+    });
+  }
+
+  async beginAudio(input: AudioBegin): Promise<{ recordingId: string }> {
+    const recordingId = crypto.randomUUID();
+    const partialPath = path.join(
+      this.paths.recordings,
+      `${recordingId}.partial`,
+    );
+    await writeFile(partialPath, new Uint8Array());
+    this.partials.set(recordingId, {
+      mimeType: input.mimeType,
+      nextSequence: 0,
+      path: partialPath,
+      startedAt: input.startedAt,
+      timeZone: input.timeZone,
+    });
+    return { recordingId };
+  }
+
+  async appendAudio(input: AudioAppend): Promise<void> {
+    const partial = this.partials.get(input.recordingId);
+    if (!partial)
+      throw new StorageError('NOT_FOUND', 'Recording is not in progress.');
+    if (input.seq !== partial.nextSequence) {
+      throw new StorageError(
+        'CONFLICT',
+        'Audio chunks must be saved in order.',
+      );
+    }
+    await appendFile(partial.path, input.bytes);
+    partial.nextSequence += 1;
+  }
+
+  async finalizeAudio(input: AudioFinalize): Promise<Recording> {
+    const partial = this.partials.get(input.recordingId);
+    if (!partial)
+      throw new StorageError('NOT_FOUND', 'Recording is not in progress.');
+    if (input.chunkCount !== partial.nextSequence) {
+      throw new StorageError('CONFLICT', 'Audio recording is incomplete.');
+    }
+    const audioPath = this.audioPath(input.recordingId, partial.mimeType);
+    try {
+      await rename(partial.path, audioPath);
+      const audio = await readFile(audioPath);
+      await this.transaction(() => {
+        this.database.run(
+          `INSERT INTO recordings
+           (id, title, started_at, time_zone, duration_ms, audio_mime_type,
+            audio_byte_length, transcript, status, error_code, error_message,
+            revision)
+           VALUES (?, ?, ?, ?, ?, ?, ?, '', 'processing', NULL, NULL, 0)`,
+          [
+            input.recordingId,
+            input.title,
+            partial.startedAt,
+            partial.timeZone,
+            input.durationMs,
+            partial.mimeType,
+            audio.byteLength,
+          ],
+        );
+      });
+    } catch (error) {
+      await rm(audioPath, { force: true });
+      if (error instanceof StorageError) throw error;
+      throw new StorageError('STORAGE_FAILED', 'Recording could not be saved.');
+    } finally {
+      this.partials.delete(input.recordingId);
+    }
+    const recording = await this.getRecording(input.recordingId);
+    if (!recording)
+      throw new StorageError('STORAGE_FAILED', 'Recording could not be saved.');
+    return recording;
+  }
+
+  async cancelAudio(id: string): Promise<void> {
+    const partial = this.partials.get(id);
+    this.partials.delete(id);
+    if (partial) await rm(partial.path, { force: true });
+  }
+
+  async readAudio(input: AudioRead): Promise<Uint8Array> {
+    const recording = await this.getRecording(input.recordingId);
+    if (!recording) throw new StorageError('NOT_FOUND', 'Audio not found.');
+    try {
+      const audio = await readFile(
+        this.audioPath(input.recordingId, recording.audio.mimeType),
+      );
+      return audio.subarray(input.offset, input.offset + input.length);
+    } catch {
+      throw new StorageError('NOT_FOUND', 'Audio not found.');
+    }
+  }
+
+  async getPreferences(): Promise<Preferences> {
+    const stored = this.rows<{ key: keyof Preferences; value: string }>(
+      'SELECT key, value FROM settings',
+    );
+    return stored.reduce(
+      (preferences, setting) => ({
+        ...preferences,
+        [setting.key]: setting.value === 'true',
+      }),
+      { ...defaultPreferences },
+    );
+  }
+
+  async setPreferences(patch: PreferencesPatch): Promise<Preferences> {
+    await this.transaction(() => {
+      Object.entries(patch).forEach(([key, value]) => {
+        this.database.run(
+          `INSERT INTO settings (key, value) VALUES (?, ?)
+           ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
+          [key, String(value)],
+        );
+      });
+    });
+    return this.getPreferences();
+  }
+
+  storageInfo(): StorageInfo {
+    return {
+      recordings: this.paths.recordings,
+      database: this.paths.database,
+      diagnostics: this.paths.diagnostics,
+    };
+  }
+
+  private migrate(): void {
+    this.database.run('PRAGMA foreign_keys = ON');
+    this.database.run(
+      `CREATE TABLE IF NOT EXISTS schema_version (version INTEGER NOT NULL);
+       CREATE TABLE IF NOT EXISTS recordings (
+         id TEXT PRIMARY KEY,
+         title TEXT NOT NULL,
+         started_at INTEGER NOT NULL,
+         time_zone TEXT NOT NULL,
+         duration_ms INTEGER NOT NULL,
+         audio_mime_type TEXT NOT NULL,
+         audio_byte_length INTEGER NOT NULL,
+         transcript TEXT NOT NULL,
+         status TEXT NOT NULL,
+         error_code TEXT,
+         error_message TEXT,
+         revision INTEGER NOT NULL
+       );
+       CREATE TABLE IF NOT EXISTS tasks (
+         id TEXT PRIMARY KEY,
+         recording_id TEXT NOT NULL REFERENCES recordings(id) ON DELETE CASCADE,
+         title TEXT NOT NULL,
+         deadline_date TEXT,
+         deadline_time TEXT,
+         completed INTEGER NOT NULL,
+         origin TEXT NOT NULL,
+         position INTEGER NOT NULL
+       );
+       CREATE TABLE IF NOT EXISTS settings (
+         key TEXT PRIMARY KEY,
+         value TEXT NOT NULL
+       );
+       INSERT OR IGNORE INTO settings (key, value) VALUES
+         ('consentAccepted', 'false'),
+         ('liveTranscript', 'false');
+       CREATE INDEX IF NOT EXISTS tasks_recording_idx ON tasks(recording_id, position);
+       CREATE INDEX IF NOT EXISTS recordings_started_idx ON recordings(started_at DESC);`,
+    );
+    const version = this.one<{ version: number }>(
+      'SELECT version FROM schema_version LIMIT 1',
+    );
+    if (!version) this.database.run('INSERT INTO schema_version VALUES (1)');
+    if (version && version.version > 1) {
+      throw new StorageError(
+        'STORAGE_FAILED',
+        'Storage was created by a newer app version.',
+      );
+    }
+  }
+
+  private async transaction(operation: () => void): Promise<void> {
+    const before = this.database.export();
+    try {
+      this.database.run('BEGIN IMMEDIATE');
+      operation();
+      this.database.run('COMMIT');
+      await this.persist();
+    } catch (error) {
+      try {
+        this.database.run('ROLLBACK');
+      } catch {
+        // The transaction may have committed before an atomic file write failed.
+      }
+      this.database.close();
+      const SQL = await inlineInitSqlJs();
+      this.database = new SQL.Database(before);
+      if (error instanceof StorageError) throw error;
+      throw new StorageError('STORAGE_FAILED', 'Changes could not be saved.');
+    }
+  }
+
+  private async persist(): Promise<void> {
+    const temporary = `${this.paths.database}.tmp`;
+    try {
+      await writeFile(temporary, Buffer.from(this.database.export()));
+      await rename(temporary, this.paths.database);
+    } catch {
+      await rm(temporary, { force: true });
+      throw new StorageError('STORAGE_FAILED', 'Changes could not be saved.');
+    }
+  }
+
+  private rows<T>(sql: string, parameters: Array<string | number> = []): T[] {
+    const statement = this.database.prepare(sql, parameters);
+    const rows: T[] = [];
+    try {
+      while (statement.step()) rows.push(statement.getAsObject() as T);
+    } finally {
+      statement.free();
+    }
+    return rows;
+  }
+
+  private one<T>(
+    sql: string,
+    parameters: Array<string | number> = [],
+  ): T | null {
+    return this.rows<T>(sql, parameters)[0] ?? null;
+  }
+
+  private summary(row: RecordingRow): RecordingSummary {
+    return {
+      id: row.id,
+      title: row.title,
+      startedAt: row.started_at,
+      timeZone: row.time_zone,
+      durationMs: row.duration_ms,
+      status: row.status,
+      error:
+        row.error_code === null || row.error_message === null
+          ? null
+          : { code: row.error_code, message: row.error_message },
+      revision: row.revision,
+    };
+  }
+
+  private audioPath(id: string, mimeType: string): string {
+    const extension = mimeType.includes('ogg')
+      ? 'ogg'
+      : mimeType.includes('mp4')
+        ? 'm4a'
+        : 'webm';
+    return path.join(this.paths.recordings, `${id}.${extension}`);
+  }
+}
