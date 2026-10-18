@@ -1,7 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { fail, ok } from '../shared/contracts';
 import { sampleLecture } from './fixtures';
-import { consentStorageKey, createPreviewApi, unwrap } from './preview-api';
+import {
+  consentStorageKey,
+  createPreviewApi,
+  liveTranscriptStorageKey,
+  unwrap,
+} from './preview-api';
 
 beforeEach(() => localStorage.clear());
 afterEach(() => {
@@ -32,6 +37,20 @@ describe('workspace preview API', () => {
     expect(localStorage.length).toBe(1);
   });
 
+  it('defaults live captions on and remembers turning them off', async () => {
+    const first = createPreviewApi();
+    expect(unwrap(await first.getPreferences()).liveTranscript).toBe(true);
+    unwrap(await first.setPreferences({ liveTranscript: false }));
+    expect(localStorage.getItem(liveTranscriptStorageKey)).toBe('off');
+
+    const next = createPreviewApi();
+    expect(unwrap(await next.getPreferences()).liveTranscript).toBe(false);
+    unwrap(await next.setPreferences({ liveTranscript: true }));
+    expect(
+      unwrap(await createPreviewApi().getPreferences()).liveTranscript,
+    ).toBe(true);
+  });
+
   it('does not treat malformed storage or failed writes as consent', async () => {
     localStorage.setItem(consentStorageKey, 'true');
     const api = createPreviewApi();
@@ -50,7 +69,7 @@ describe('workspace preview API', () => {
       ),
     );
     expect(await api.getPreferences()).toEqual(
-      ok({ consentAccepted: false, liveTranscript: false }),
+      ok({ consentAccepted: false, liveTranscript: true }),
     );
   });
 

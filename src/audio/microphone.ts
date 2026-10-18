@@ -1,7 +1,8 @@
 // Microphone capture for one recording: a playable MediaRecorder clip plus a
 // live input level. Every exit path (Stop, Cancel, a failed start) releases
 // the tracks and the AudioContext so the OS microphone indicator turns off.
-import { AudioMimeType } from '../shared/contracts';
+import { AudioMimeType, WHISPER_SAMPLE_RATE } from '../shared/contracts';
+import pcmTapUrl from './pcm-tap.worklet.js?url';
 
 export type MicrophoneErrorCode =
   | 'permission-denied'
@@ -50,6 +51,9 @@ export type StartMicrophoneOptions = {
   onLevel?: (level: number) => void;
   // The input device went away; MediaRecorder stops on its own.
   onDeviceLost?: () => void;
+  // Live captions: mono PCM at WHISPER_SAMPLE_RATE in 100 ms blocks, until
+  // Stop or Cancel. Omit it to skip the audio tap entirely.
+  onPcm?: (samples: Float32Array) => void;
 };
 
 export type StartMicrophone = (
@@ -67,6 +71,7 @@ const preferredMimeTypes = [
 const audioBitsPerSecond = 64_000;
 const chunkIntervalMs = 1_000;
 const levelIntervalMs = 100;
+const pcmBlockSize = WHISPER_SAMPLE_RATE / 10;
 
 export function pickMimeType(): string | undefined {
   return preferredMimeTypes.find(
@@ -100,6 +105,7 @@ function startError(error: unknown): MicrophoneError {
 export const startMicrophone: StartMicrophone = async ({
   onLevel,
   onDeviceLost,
+  onPcm,
 } = {}) => {
   if (
     !navigator.mediaDevices?.getUserMedia ||
@@ -111,9 +117,15 @@ export const startMicrophone: StartMicrophone = async ({
 
   let stream: MediaStream | undefined;
   let context: AudioContext | undefined;
+  let tap: AudioWorkletNode | undefined;
   let levelTimer: ReturnType<typeof setInterval> | undefined;
+  // PCM blocks are forwarded only while recording, not after Stop or Cancel.
+  let forwarding = Boolean(onPcm);
   const release = () => {
+    forwarding = false;
     clearInterval(levelTimer);
+    tap?.port.close();
+    tap?.disconnect();
     for (const track of stream?.getTracks() ?? []) track.stop();
     void context?.close().catch(() => {});
   };
@@ -128,10 +140,30 @@ export const startMicrophone: StartMicrophone = async ({
       audioBitsPerSecond,
     });
 
-    context = new AudioContext();
+    // At 16 kHz Chromium resamples the (typically 48 kHz) track for us.
+    context = onPcm
+      ? new AudioContext({ sampleRate: WHISPER_SAMPLE_RATE })
+      : new AudioContext();
     const analyser = context.createAnalyser();
     analyser.fftSize = 2048;
-    context.createMediaStreamSource(stream).connect(analyser);
+    const source = context.createMediaStreamSource(stream);
+    source.connect(analyser);
+    if (onPcm) {
+      // A worklet failure is ours, not the device's: report it generically.
+      await context.audioWorklet.addModule(pcmTapUrl).catch(() => {
+        throw new MicrophoneError('failed');
+      });
+      // No outputs: the tap only reads audio and never reaches the speakers.
+      tap = new AudioWorkletNode(context, 'pcm-tap', {
+        numberOfInputs: 1,
+        numberOfOutputs: 0,
+        processorOptions: { blockSize: pcmBlockSize },
+      });
+      tap.port.onmessage = (event: MessageEvent<Float32Array>) => {
+        if (forwarding) onPcm(event.data);
+      };
+      source.connect(tap);
+    }
     const samples = new Float32Array(analyser.fftSize);
     if (onLevel)
       levelTimer = setInterval(() => {
@@ -167,6 +199,7 @@ export const startMicrophone: StartMicrophone = async ({
       mimeType,
       stop() {
         clip ??= (async () => {
+          forwarding = false;
           endedAt = performance.now();
           if (recorder.state !== 'inactive') recorder.stop();
           await stopped;

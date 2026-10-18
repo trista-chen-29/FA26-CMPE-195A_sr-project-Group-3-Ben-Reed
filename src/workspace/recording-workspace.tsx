@@ -20,6 +20,7 @@ import { Button } from '../components/ui/button';
 import { Checkbox } from '../components/ui/checkbox';
 import { Input } from '../components/ui/input';
 import { Label } from '../components/ui/label';
+import { Switch } from '../components/ui/switch';
 import {
   MicrophoneError,
   startMicrophone,
@@ -27,12 +28,17 @@ import {
 } from '../audio/microphone';
 import { decodeForWhisper } from '../audio/decode';
 import type { CatchApi } from '../shared/api';
-import type { Recording, RecordingSummary } from '../shared/contracts';
+import {
+  defaultPreferences,
+  type Recording,
+  type RecordingSummary,
+} from '../shared/contracts';
 import {
   TranscriptionError,
   type Backend,
   type LoadProgress,
 } from '../transcription/protocol';
+import { LiveCaptioner, type LiveState } from '../transcription/live';
 import { getWhisperClient } from '../transcription/whisper-client';
 import { ConsentDialog } from './consent-dialog';
 import { sampleLecture } from './fixtures';
@@ -40,6 +46,13 @@ import { getWorkspaceApi, unwrap } from './preview-api';
 
 type Props = { api?: CatchApi; preview?: boolean };
 type Capture = { startedAt: number; microphone: MicrophoneCapture };
+type Captions = {
+  recordingId: string | null;
+  state: LiveState;
+  loading: boolean;
+  unavailable: boolean;
+  download: LoadProgress | null;
+};
 const defaultLectureTitle = 'Untitled lecture';
 const panelHeading = 'mb-4 flex items-center justify-between gap-3';
 const panelTitle = 'flex items-center gap-2 font-serif text-xl';
@@ -82,6 +95,12 @@ export function RecordingWorkspace({ api, preview }: Props) {
     download: LoadProgress | null;
   } | null>(null);
   const [backends, setBackends] = useState<Record<string, Backend>>({});
+  const [live, setLive] = useState(defaultPreferences.liveTranscript);
+  const liveId = useId();
+  const captionerRef = useRef<LiveCaptioner | null>(null);
+  // Captions for the current capture (recordingId null), then for the
+  // recording it became until the full pass replaces them.
+  const [captions, setCaptions] = useState<Captions | null>(null);
   const clipUrls = useRef<string[]>([]);
   const deviceLost = useRef<() => void>(() => {});
   const mounted = useRef(false);
@@ -117,6 +136,38 @@ export function RecordingWorkspace({ api, preview }: Props) {
   const downloadPercent = download
     ? Math.floor((download.loaded / download.total) * 100)
     : 0;
+  const shownCaptions =
+    captions &&
+    ((mode === 'recording' && captions.recordingId === null) ||
+      (mode === 'processing' && captions.recordingId === selected?.id))
+      ? captions
+      : null;
+  const captionText =
+    shownCaptions &&
+    (shownCaptions.state.committed || shownCaptions.state.provisional)
+      ? shownCaptions.state
+      : null;
+  const captionDownload =
+    shownCaptions?.download &&
+    shownCaptions.download.total > 0 &&
+    shownCaptions.download.loaded < shownCaptions.download.total
+      ? Math.floor(
+          (shownCaptions.download.loaded / shownCaptions.download.total) * 100,
+        )
+      : null;
+  const captionLabel = !shownCaptions
+    ? null
+    : mode === 'processing'
+      ? 'Live captions · finishing the full transcript'
+      : shownCaptions.unavailable
+        ? 'Live captions unavailable'
+        : shownCaptions.loading
+          ? captionDownload === null
+            ? 'Live · loading speech model'
+            : `Live · loading speech model ${captionDownload}%`
+          : shownCaptions.state.lagMs === null
+            ? 'Live · listening'
+            : `Live · ~${(shownCaptions.state.lagMs / 1000).toFixed(1)} s behind`;
 
   useEffect(() => {
     let alive = true;
@@ -132,6 +183,11 @@ export function RecordingWorkspace({ api, preview }: Props) {
       setHistory(unwrap(recordings));
       setConsent(preferences.ok && preferences.value.consentAccepted);
       setConsentOpen(!preferences.ok || !preferences.value.consentAccepted);
+      setLive(
+        preferences.ok
+          ? preferences.value.liveTranscript
+          : defaultPreferences.liveTranscript,
+      );
       if (!preferences.ok)
         setError(
           'Consent could not be loaded. Please review it before recording.',
@@ -161,6 +217,8 @@ export function RecordingWorkspace({ api, preview }: Props) {
     () => () => {
       captureRef.current?.microphone.cancel();
       captureRef.current = null;
+      captionerRef.current?.cancel();
+      captionerRef.current = null;
       for (const url of clipUrls.current) URL.revokeObjectURL(url);
       clipUrls.current = [];
     },
@@ -218,14 +276,25 @@ export function RecordingWorkspace({ api, preview }: Props) {
       const granted = unwrap(await client.requestMicrophoneAccess());
       if (!mounted.current) return;
       if (!granted) throw new MicrophoneError('permission-denied');
-      const microphone = await startMicrophone({
-        onLevel: setLevel,
-        onDeviceLost: () => deviceLost.current(),
-      });
+      const captioner = live ? startCaptions() : null;
+      let microphone: MicrophoneCapture;
+      try {
+        microphone = await startMicrophone({
+          onLevel: setLevel,
+          onDeviceLost: () => deviceLost.current(),
+          onPcm: captioner ? (block) => captioner.push(block) : undefined,
+        });
+      } catch (caught) {
+        captioner?.cancel();
+        setCaptions(null);
+        throw caught;
+      }
       if (!mounted.current) {
         microphone.cancel();
+        captioner?.cancel();
         return;
       }
+      captionerRef.current = captioner;
       const next = { startedAt: Date.now(), microphone };
       captureRef.current = next;
       setCapture(next);
@@ -237,8 +306,16 @@ export function RecordingWorkspace({ api, preview }: Props) {
     perform(async () => {
       const current = captureRef.current;
       if (!current || !isPreview) return;
+      const captioner = captionerRef.current;
+      captionerRef.current = null;
       const clip = await current.microphone.stop();
       captureRef.current = null;
+      // The tail of the live captions, used only if the full pass fails.
+      const liveText = captioner
+        ? captioner
+            .finish()
+            .then((segments) => segments.map(({ text }) => text).join(' '))
+        : Promise.resolve('');
       if (!mounted.current) return;
       // Audio stays in memory until #3 persists it.
       const recording: Recording = {
@@ -263,15 +340,62 @@ export function RecordingWorkspace({ api, preview }: Props) {
       setCapture(null);
       setLevel(0);
       setSelected(recording);
+      setCaptions(
+        (previous) => previous && { ...previous, recordingId: recording.id },
+      );
       if (afterStop) setError(afterStop);
-      void transcribe(recording, clip.blob);
+      void transcribe(recording, clip.blob, liveText);
     });
   deviceLost.current = () =>
     void stop(new MicrophoneError('device-lost').message);
 
+  // Warms the model so captions are not held up by loading, and reports
+  // first-run download progress alongside the captions.
+  const startCaptions = () => {
+    const whisper = getWhisperClient();
+    const captioner = new LiveCaptioner(whisper, (state) =>
+      setCaptions((previous) => previous && { ...previous, state }),
+    );
+    setCaptions({
+      recordingId: null,
+      state: { committed: '', provisional: '', lagMs: null },
+      loading: true,
+      unavailable: false,
+      download: null,
+    });
+    const unsubscribe = whisper.onProgress((download) =>
+      setCaptions((previous) => previous && { ...previous, download }),
+    );
+    void whisper
+      .load()
+      .then(
+        () =>
+          setCaptions(
+            (previous) => previous && { ...previous, loading: false },
+          ),
+        () =>
+          setCaptions(
+            (previous) =>
+              previous && { ...previous, loading: false, unavailable: true },
+          ),
+      )
+      .finally(unsubscribe);
+    return captioner;
+  };
+
+  const toggleLive = (checked: boolean) => {
+    setLive(checked);
+    void client?.setPreferences({ liveTranscript: checked }).then((result) => {
+      if (!result.ok && mounted.current) setError(result.error.message);
+    });
+  };
+
   const cancel = () => {
     captureRef.current?.microphone.cancel();
     captureRef.current = null;
+    captionerRef.current?.cancel();
+    captionerRef.current = null;
+    setCaptions(null);
     setCapture(null);
     setElapsed(0);
     setLevel(0);
@@ -289,7 +413,11 @@ export function RecordingWorkspace({ api, preview }: Props) {
 
   // Runs in the background after Stop; the recording shows as processing
   // until the worker answers. Tasks are not extracted yet (#8).
-  const transcribe = async (recording: Recording, blob: Blob) => {
+  const transcribe = async (
+    recording: Recording,
+    blob: Blob,
+    liveText: Promise<string> = Promise.resolve(''),
+  ) => {
     const whisper = getWhisperClient();
     setTranscribing({ recordingId: recording.id, download: null });
     const unsubscribe = whisper.onProgress((download) =>
@@ -302,28 +430,39 @@ export function RecordingWorkspace({ api, preview }: Props) {
     let next: Recording;
     try {
       const result = await whisper.transcribe(await decodeForWhisper(blob));
+      // The full pass replaces live captions; they only fill in for an
+      // empty result.
+      const text = result.segments.map((segment) => segment.text).join(' ');
       next = {
         ...recording,
         status: 'ready',
-        transcript: result.segments.map((segment) => segment.text).join(' '),
+        transcript: text || (await liveText),
       };
       setBackends((previous) => ({
         ...previous,
         [recording.id]: result.backend,
       }));
     } catch (caught) {
-      next = { ...recording, status: 'failed' };
+      const message =
+        caught instanceof TranscriptionError
+          ? caught.message
+          : 'Transcription failed. Please retry.';
+      const fallback = await liveText;
+      next = fallback
+        ? { ...recording, status: 'ready', transcript: fallback }
+        : { ...recording, status: 'failed' };
       if (mounted.current)
         setError(
-          caught instanceof TranscriptionError
-            ? caught.message
-            : 'Transcription failed. Please retry.',
+          fallback ? `Showing the live captions instead. ${message}` : message,
         );
     } finally {
       unsubscribe();
     }
     if (!mounted.current) return;
     setTranscribing(null);
+    setCaptions((previous) =>
+      previous?.recordingId === recording.id ? null : previous,
+    );
     replaceRecording(next);
   };
 
@@ -418,7 +557,7 @@ export function RecordingWorkspace({ api, preview }: Props) {
                     ? !job
                       ? 'Processing lecture…'
                       : download
-                        ? 'Downloading speech model (one-time, model files only)…'
+                        ? 'Loading speech model (model files download once)…'
                         : 'Transcribing on this device…'
                     : 'Idle — ready for a new lecture'}
             </div>
@@ -499,7 +638,7 @@ export function RecordingWorkspace({ api, preview }: Props) {
                     // screen readers. The status line announces the phase.
                     <div
                       role="progressbar"
-                      aria-label="Speech model download"
+                      aria-label="Speech model loading"
                       aria-valuemin={0}
                       aria-valuemax={100}
                       aria-valuenow={downloadPercent}
@@ -591,10 +730,25 @@ export function RecordingWorkspace({ api, preview }: Props) {
               ? 'Recording consent accepted'
               : 'Consent required before recording'}
           </span>
+          <div className="flex items-center gap-2 px-1.5 md:ml-auto">
+            <Switch
+              id={liveId}
+              size="sm"
+              checked={live}
+              disabled={!loaded || busy || mode !== 'idle'}
+              onCheckedChange={toggleLive}
+            />
+            <Label
+              htmlFor={liveId}
+              className="text-[11px] font-normal text-muted-foreground"
+            >
+              Live captions
+            </Label>
+          </div>
           <Button
             variant="link"
             size="sm"
-            className="h-auto p-1.5 text-[11px] md:ml-auto"
+            className="h-auto p-1.5 text-[11px]"
             disabled={!loaded || busy || mode !== 'idle'}
             onClick={() => setConsentOpen(true)}
           >
@@ -614,17 +768,32 @@ export function RecordingWorkspace({ api, preview }: Props) {
               <FileText className="size-4.5" aria-hidden="true" />
               Transcript
             </h2>
-            {selected?.transcript && (
-              <span className="text-[11px] text-muted-foreground">
-                {backends[selected.id]
-                  ? `Transcribed on this device · ${backends[selected.id] === 'webgpu' ? 'GPU' : 'CPU'}`
-                  : isPreview
-                    ? 'Sample transcript'
-                    : null}
+            {captionLabel ? (
+              <span className="text-[11px] text-muted-foreground tabular-nums">
+                {captionLabel}
               </span>
+            ) : (
+              selected?.transcript && (
+                <span className="text-[11px] text-muted-foreground">
+                  {backends[selected.id]
+                    ? `Transcribed on this device · ${backends[selected.id] === 'webgpu' ? 'GPU' : 'CPU'}`
+                    : isPreview
+                      ? 'Sample transcript'
+                      : null}
+                </span>
+              )
             )}
           </div>
-          {selected?.status === 'ready' && !selected.transcript ? (
+          {captionText ? (
+            // Not a live region: captions change several times a second.
+            <p className="text-sm leading-8 wrap-anywhere">
+              {captionText.committed}
+              {captionText.committed && captionText.provisional && ' '}
+              <span className="text-muted-foreground">
+                {captionText.provisional}
+              </span>
+            </p>
+          ) : selected?.status === 'ready' && !selected.transcript ? (
             <div className={emptyState}>
               <FileText className="size-8" strokeWidth={1.3} />
               <h3 className="font-serif text-xl">No speech detected</h3>
@@ -653,7 +822,9 @@ export function RecordingWorkspace({ api, preview }: Props) {
                 {mode === 'processing'
                   ? 'Your transcript will appear after local processing.'
                   : mode === 'recording'
-                    ? 'Stop the recording to see the processing state.'
+                    ? shownCaptions && !shownCaptions.unavailable
+                      ? 'Captions will appear here as you speak.'
+                      : 'Your transcript will appear after you stop.'
                     : 'Start a recording or choose a sample from History.'}
               </p>
             </div>

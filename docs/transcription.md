@@ -85,6 +85,57 @@ the ONNX runtime assets.
   #5 section.
 - macOS and Windows backends, integrated laptop GPUs, and natural-speech
   accuracy are unverified.
-- Live captions (phase 3) will reuse the client's `replaceable` requests and
-  should call `load()` when recording starts so the first caption is not slowed
-  by model loading.
+
+## Live captions (#6)
+
+Live captions are on by default (`Preferences.liveTranscript`, toggled in the
+recorder card) and change nothing about the recording itself.
+
+1. With captions on, `startMicrophone` runs its `AudioContext` at 16 kHz
+   (Chromium resamples the 48 kHz track) and adds `pcm-tap.worklet.js`, an
+   AudioWorklet with no outputs that posts 100 ms mono blocks.
+2. `LiveCaptioner` (`src/transcription/live.ts`) keeps a window of at most
+   ~15 s. Whenever the worker is free and 300 ms of new audio has arrived, it
+   re-transcribes the window as a `replaceable` request: the result is the
+   grey provisional text.
+3. `findCut` (`src/audio/segmenter.ts`) looks for a pause of at least 400 ms
+   once the window passes 5 s, and forces a cut at the quietest point of the
+   last 3 s at 15 s. The audio before the cut is committed with a normal
+   request, which is never dropped; committed text is shown in seq order and
+   the provisional text stays on screen until its commit lands.
+4. Silent windows are skipped without running the model, Whisper's
+   non-speech markers (`[BLANK_AUDIO]`, `(music)`) are removed, and a failed
+   segment is dropped (the full pass covers it).
+5. Recording start calls `load()`, so captions are not held up by loading the
+   model. The label shows loading progress, then "Live · ~N s behind".
+6. After Stop, the full-clip transcription replaces the live text. If it fails
+   or returns nothing, the live text is kept and an alert says so.
+
+Quiet frames are below max(0.002, min(2.5 × the 15th-percentile frame RMS,
+0.35 × the median)), so pauses are found in noisy rooms without continuous
+speech reading as quiet. A window is silent when fewer than three 30 ms frames
+reach 0.006 RMS, which errs towards running the model.
+
+### Measured latency
+
+October 18, 2026, same machine. A 34 s espeak fixture of eight sentences, each
+followed by ~1.2 s of silence, was played into the app in place of the
+microphone. Latency is the time from the last audible sample of a sentence to
+its final word appearing in the transcript panel (polled every 50 ms).
+
+| Backend          | Median | Worst (8 sentences) | Full pass after Stop |
+| ---------------- | ------ | ------------------- | -------------------- |
+| WebGPU fp16 + q4 | 166 ms | 381 ms              | 1.7 s                |
+| WASM q8          | 4.1 s  | 5.0 s               | 6.3 s                |
+
+WebGPU meets the 2 s target with a wide margin; CPU-only machines do not. The
+lag label is a lower bound: it is the age of the newest captioned audio when
+its text arrives, and a word can wait up to one more pass (it read ~0.8 s on
+WebGPU and 1.7–3.4 s on WASM in these runs). Live text has more errors than
+the full pass ("what a time" for "one at a time"), which the full pass fixes.
+
+Progress events fire for cached model reads as well as downloads, so the UI
+says "loading" rather than "downloading".
+
+Not covered: mid-sentence word latency, natural speech, integrated GPUs, a
+75-minute session's GPU load and battery use, and macOS/Windows.

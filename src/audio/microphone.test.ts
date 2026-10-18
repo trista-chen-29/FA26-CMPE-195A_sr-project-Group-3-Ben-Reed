@@ -40,7 +40,9 @@ class FakeAudioContext {
   static last: FakeAudioContext;
   static amplitude = 0;
   close = vi.fn(async () => {});
-  constructor() {
+  audioWorklet = { addModule: vi.fn(async () => {}) };
+  source = { connect: vi.fn() };
+  constructor(readonly options?: AudioContextOptions) {
     FakeAudioContext.last = this;
   }
   createAnalyser() {
@@ -51,7 +53,26 @@ class FakeAudioContext {
     };
   }
   createMediaStreamSource() {
-    return { connect: vi.fn() };
+    return this.source;
+  }
+}
+
+class FakeWorkletNode {
+  static last: FakeWorkletNode | undefined;
+  port = {
+    onmessage: null as ((event: MessageEvent<Float32Array>) => void) | null,
+    close: vi.fn(),
+  };
+  disconnect = vi.fn();
+  constructor(
+    readonly context: unknown,
+    readonly name: string,
+    readonly options: AudioWorkletNodeOptions,
+  ) {
+    FakeWorkletNode.last = this;
+  }
+  emit(samples: Float32Array) {
+    this.port.onmessage?.({ data: samples } as MessageEvent<Float32Array>);
   }
 }
 
@@ -67,6 +88,8 @@ beforeEach(() => {
   vi.stubGlobal('navigator', { mediaDevices: { getUserMedia } });
   vi.stubGlobal('MediaRecorder', FakeRecorder);
   vi.stubGlobal('AudioContext', FakeAudioContext);
+  vi.stubGlobal('AudioWorkletNode', FakeWorkletNode);
+  FakeWorkletNode.last = undefined;
 });
 
 afterEach(() => {
@@ -187,4 +210,61 @@ it('maps RMS to a 0-1 level over a 60 dB range', () => {
   expect(levelFromSamples(new Float32Array(8).fill(1))).toBe(1);
   expect(levelFromSamples(new Float32Array(8).fill(0.001))).toBeCloseTo(0);
   expect(levelFromSamples(new Float32Array(8).fill(0.1))).toBeCloseTo(2 / 3);
+});
+
+it('skips the PCM tap when live captions are off', async () => {
+  await startMicrophone();
+  expect(FakeAudioContext.last.options).toBeUndefined();
+  expect(FakeAudioContext.last.audioWorklet.addModule).not.toHaveBeenCalled();
+  expect(FakeWorkletNode.last).toBeUndefined();
+});
+
+it('taps 16 kHz PCM blocks for live captions until stop', async () => {
+  const onPcm = vi.fn();
+  const capture = await startMicrophone({ onPcm });
+  const context = FakeAudioContext.last;
+  const tap = FakeWorkletNode.last!;
+  expect(context.options).toEqual({ sampleRate: 16_000 });
+  expect(context.audioWorklet.addModule).toHaveBeenCalledOnce();
+  expect(tap.name).toBe('pcm-tap');
+  expect(tap.options).toMatchObject({
+    numberOfInputs: 1,
+    numberOfOutputs: 0,
+    processorOptions: { blockSize: 1600 },
+  });
+  expect(context.source.connect).toHaveBeenCalledWith(tap);
+
+  const block = new Float32Array(1600);
+  tap.emit(block);
+  expect(onPcm).toHaveBeenCalledWith(block);
+  await capture.stop();
+  tap.emit(block);
+  expect(onPcm).toHaveBeenCalledOnce();
+  expect(tap.port.close).toHaveBeenCalled();
+  expect(tap.disconnect).toHaveBeenCalled();
+});
+
+it('stops forwarding PCM on cancel', async () => {
+  const onPcm = vi.fn();
+  const capture = await startMicrophone({ onPcm });
+  capture.cancel();
+  FakeWorkletNode.last!.emit(new Float32Array(1600));
+  expect(onPcm).not.toHaveBeenCalled();
+});
+
+it('releases the microphone when the worklet cannot load', async () => {
+  vi.stubGlobal(
+    'AudioContext',
+    class extends FakeAudioContext {
+      audioWorklet = {
+        addModule: vi.fn(async () => {
+          throw new DOMException('blocked', 'AbortError');
+        }),
+      };
+    },
+  );
+  await expect(startMicrophone({ onPcm: vi.fn() })).rejects.toMatchObject({
+    code: 'failed',
+  });
+  releasedEverything();
 });

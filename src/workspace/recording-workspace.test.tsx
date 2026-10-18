@@ -44,6 +44,7 @@ vi.mock('../audio/decode', () => ({
 }));
 const whisper = vi.hoisted(() => ({
   transcribe: vi.fn(),
+  load: vi.fn(),
   onProgress: vi.fn(),
   listeners: new Set<(progress: { loaded: number; total: number }) => void>(),
 }));
@@ -85,6 +86,9 @@ beforeEach(() => {
   whisper.transcribe
     .mockReset()
     .mockResolvedValue(whisperResult('Hello class.'));
+  whisper.load
+    .mockReset()
+    .mockResolvedValue({ backend: 'webgpu', encoder: 'fp16' });
   whisper.listeners.clear();
   whisper.onProgress.mockReset().mockImplementation((listener) => {
     whisper.listeners.add(listener);
@@ -699,12 +703,10 @@ describe('local transcription', () => {
         listener({ loaded: 42, total: 100 });
     });
     expect(
-      screen.getByText(
-        'Downloading speech model (one-time, model files only)…',
-      ),
+      screen.getByText('Loading speech model (model files download once)…'),
     ).toBeTruthy();
     const bar = screen.getByRole('progressbar', {
-      name: 'Speech model download',
+      name: 'Speech model loading',
     });
     expect(bar.getAttribute('aria-valuenow')).toBe('42');
     expect(bar.closest('[aria-live]')).toBeNull();
@@ -773,5 +775,130 @@ describe('local transcription', () => {
     await act(async () => transcription.resolve(whisperResult('Late.')));
     expect(error).not.toHaveBeenCalled();
     expect(whisper.listeners.size).toBe(0);
+  });
+});
+
+describe('live captions', () => {
+  const speech = () => {
+    const block = new Float32Array(1600);
+    for (let i = 0; i < block.length; i++)
+      block[i] = 0.1 * Math.sin((2 * Math.PI * 220 * i) / 16_000);
+    return block;
+  };
+  const speak = (ms: number) =>
+    act(() => {
+      for (let t = 0; t < ms; t += 100) lastCapture.options.onPcm?.(speech());
+    });
+
+  async function renderReady() {
+    const api = createMockApi();
+    await api.setPreferences({ consentAccepted: true });
+    render(<RecordingWorkspace api={api} preview />);
+    await screen.findByText('Recording consent accepted');
+    return api;
+  }
+  const start = async () => {
+    fireEvent.click(screen.getByRole('button', { name: 'Start recording' }));
+    await screen.findByText('Recording — microphone in use');
+  };
+
+  it('is on by default, warms the model and taps PCM', async () => {
+    await renderReady();
+    const toggle = screen.getByRole('switch', { name: 'Live captions' });
+    expect(toggle.getAttribute('aria-checked')).toBe('true');
+    await start();
+    expect(whisper.load).toHaveBeenCalledOnce();
+    expect(lastCapture.options.onPcm).toBeTypeOf('function');
+    expect(toggle.hasAttribute('data-disabled')).toBe(true);
+    await screen.findByText('Live · listening');
+  });
+
+  it('can be turned off, which skips the tap and the warm-up', async () => {
+    const api = await renderReady();
+    const save = vi.spyOn(api, 'setPreferences');
+    fireEvent.click(screen.getByRole('switch', { name: 'Live captions' }));
+    expect(save).toHaveBeenCalledWith({ liveTranscript: false });
+    await start();
+    expect(lastCapture.options.onPcm).toBeUndefined();
+    expect(whisper.load).not.toHaveBeenCalled();
+    expect(
+      screen.getByText('Your transcript will appear after you stop.'),
+    ).toBeTruthy();
+  });
+
+  it('shows captions while recording, then replaces them with the full pass', async () => {
+    await renderReady();
+    await start();
+    whisper.transcribe.mockResolvedValueOnce(whisperResult('Good morning'));
+    await speak(300);
+    await screen.findByText('Good morning');
+    expect(whisper.transcribe).toHaveBeenCalledWith(expect.any(Float32Array), {
+      replaceable: true,
+    });
+    expect(screen.getByText(/^Live · ~\d+\.\d s behind$/)).toBeTruthy();
+
+    whisper.transcribe.mockResolvedValue(whisperResult('Good morning, class.'));
+    fireEvent.click(screen.getByRole('button', { name: 'Stop recording' }));
+    await screen.findByText('Good morning, class.');
+    expect(screen.getByText('Transcribed on this device · GPU')).toBeTruthy();
+    expect(screen.queryByText(/^Live ·/)).toBeNull();
+  });
+
+  it('keeps the live captions when the full pass fails', async () => {
+    await renderReady();
+    await start();
+    // Live passes and the commit at Stop succeed; the full pass fails.
+    whisper.transcribe.mockImplementation(async (_samples, options) => {
+      if (options?.replaceable) return whisperResult('Live words');
+      return whisperResult('Live words.');
+    });
+    await speak(300);
+    await screen.findByText('Live words');
+    whisper.transcribe.mockImplementation(async (samples: Float32Array) =>
+      samples === decodedSamples
+        ? Promise.reject(new TranscriptionError('inference-failed'))
+        : whisperResult('Live words.'),
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Stop recording' }));
+    expect((await screen.findByRole('alert')).textContent).toContain(
+      'Showing the live captions instead',
+    );
+    expect(await screen.findByText('Live words.')).toBeTruthy();
+    expect(
+      screen.getByRole('button', { name: /Untitled lecture.*Ready/ }),
+    ).toBeTruthy();
+  });
+
+  it('clears captions on cancel', async () => {
+    await renderReady();
+    await start();
+    await speak(300);
+    await screen.findByText('Hello class.');
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel recording' }));
+    await screen.findByText('Idle — ready for a new lecture');
+    expect(screen.queryByText('Hello class.')).toBeNull();
+    expect(screen.queryByText(/^Live ·/)).toBeNull();
+  });
+
+  it('keeps recording when the model cannot load', async () => {
+    whisper.load.mockRejectedValueOnce(
+      new TranscriptionError('download-failed'),
+    );
+    await renderReady();
+    await start();
+    await screen.findByText('Live captions unavailable');
+    expect(screen.getByRole('button', { name: 'Stop recording' })).toBeTruthy();
+  });
+
+  it('shows first-run download progress in the caption label', async () => {
+    whisper.load.mockReturnValueOnce(new Promise(() => {}));
+    await renderReady();
+    await start();
+    await screen.findByText('Live · loading speech model');
+    act(() => {
+      for (const listener of whisper.listeners)
+        listener({ loaded: 30, total: 100 });
+    });
+    expect(screen.getByText('Live · loading speech model 30%')).toBeTruthy();
   });
 });

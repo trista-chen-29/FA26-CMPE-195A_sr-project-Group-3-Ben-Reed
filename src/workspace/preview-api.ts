@@ -10,6 +10,7 @@ import { createMockApi } from '../shared/mock-api';
 import { sampleLecture } from './fixtures';
 
 export const consentStorageKey = 'catch-workspace-consent-v1';
+export const liveTranscriptStorageKey = 'catch-workspace-live-transcript-v1';
 
 export function unwrap<T>(result: Result<T>): T {
   if (!result.ok) throw new Error(result.error.message);
@@ -38,10 +39,13 @@ export function createPreviewApi(): CatchApi {
     async getPreferences() {
       try {
         const preferences = unwrap(await mock.getPreferences());
+        const live = localStorage.getItem(liveTranscriptStorageKey);
         return ok({
           ...preferences,
           consentAccepted:
             localStorage.getItem(consentStorageKey) === 'accepted',
+          liveTranscript:
+            live === null ? preferences.liveTranscript : live === 'on',
         });
       } catch {
         return fail('STORAGE_FAILED', 'Recording consent could not be loaded.');
@@ -60,6 +64,19 @@ export function createPreviewApi(): CatchApi {
           return fail(
             'STORAGE_FAILED',
             'Consent could not be saved. Please retry before recording.',
+          );
+        }
+      }
+      if (patch.liveTranscript !== undefined) {
+        try {
+          localStorage.setItem(
+            liveTranscriptStorageKey,
+            patch.liveTranscript ? 'on' : 'off',
+          );
+        } catch {
+          return fail(
+            'STORAGE_FAILED',
+            'The live captions setting could not be saved.',
           );
         }
       }
