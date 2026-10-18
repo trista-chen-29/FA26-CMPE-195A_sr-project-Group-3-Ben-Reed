@@ -10,6 +10,11 @@ import { FuseV1Options, FuseVersion } from '@electron/fuses';
 const config: ForgeConfig = {
   packagerConfig: {
     asar: true,
+    // macOS refuses microphone access (and may crash the app) without it.
+    extendInfo: {
+      NSMicrophoneUsageDescription:
+        'Catch records lectures on this device so it can transcribe them locally.',
+    },
   },
   rebuildConfig: {},
   makers: [

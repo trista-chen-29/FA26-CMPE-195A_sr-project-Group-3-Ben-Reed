@@ -15,10 +15,11 @@ only #90 closes issue #2 after the full feature reaches `main`.
 This feature changes no shared contracts, dependencies, CI, Electron security,
 main-process or preload code.
 
-Preview controls change React state only. They never call audio capture,
-recording persistence, task updates, deletion, inference or model downloads.
-Transcript, task and history content is synthetic and read-only. Mock recording
-results reset when leaving the workspace or reloading. The only preference
+Start records from the real microphone (see "Microphone capture" below), but
+the preview never calls recording persistence, task updates, deletion,
+inference or model downloads. Captured clips stay in memory as object URLs.
+Transcript, task and history content is synthetic and read-only. Recordings
+and clips reset when leaving the workspace or reloading. The only preference
 saved by this feature is consent, under `catch-workspace-consent-v1` in the
 preview. With a real `window.api`, preferences and history use the shared API;
 synthetic recording controls are disabled.
@@ -53,6 +54,28 @@ The workspace and consent notice use Tailwind utilities and theme tokens from
 trapping, Escape handling and focus return. Checkbox labels sit beside the
 control with `htmlFor`; wrapping a Base UI checkbox in its label toggles it
 twice per click.
+
+## Microphone capture
+
+`src/audio/microphone.ts` owns every media resource for one recording. After
+consent and a Start action, the workspace calls `requestMicrophoneAccess`
+(the macOS prompt) and then `getUserMedia({ audio: true, video: false })`.
+`MediaRecorder` records Opus at 64 kbps in 1-second chunks, using the first
+type `isTypeSupported` accepts that also passes `AudioMimeType`. An
+`AnalyserNode` drives the level meter, mapping −60 to 0 dBFS onto 0 to 1.
+Stop, Cancel, unmount and failed starts stop every track and close the
+`AudioContext`. A lost device stops the recording, keeps the audio, and shows
+an error. Permission, missing-device and busy-device failures map to
+actionable messages.
+
+Main installs permission handlers (`src/main/permissions.ts`) that allow only
+audio `media` requests from the app's own origin and deny everything else.
+Electron grants all requests when no handler is set. `forge.config.mts` sets
+`NSMicrophoneUsageDescription` for macOS.
+
+Known limitations: clips are not saved (#3 and #4), and Chromium's
+MediaRecorder WebM output has no duration metadata, so the player shows no
+total length until the clip is saved with a duration.
 
 ## Review
 
@@ -107,5 +130,17 @@ Re-verified on October 18, 2026, after porting to Tailwind and shadcn, on Linux:
   scheme, but the theme defines no dark tokens, so inputs look greyer when the
   OS is in dark mode. This affects the whole app and is left for a follow-up.
 
-Windows, macOS (since the port) and screen-reader checks remain unverified. No real microphone,
+Microphone capture verified on October 18, 2026, on Fedora Linux (PipeWire,
+Bluetooth headset mic) in `npm start`:
+
+- 70 tests pass, including 15 capture tests with mocked media APIs and 3
+  permission-policy tests.
+- While recording, PipeWire listed a `catch` input stream and the level meter
+  responded to sound. After Stop and after Cancel, the input stream was gone.
+- A 32-second clip was 254 KB of `audio/webm` Opus, decoded at 48 kHz with
+  non-zero signal. Cancel added no history row.
+- The new check handler reports the camera permission as `denied`.
+
+Windows, macOS (since the port, and the microphone prompt) and screen-reader
+checks remain unverified. No real microphone,
 model, database or long recording was tested; those implementations are outside #2.

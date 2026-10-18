@@ -1,7 +1,8 @@
-import { app, BrowserWindow } from 'electron';
+import { app, BrowserWindow, session } from 'electron';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import started from 'electron-squirrel-startup';
+import { installPermissionHandlers } from './main/permissions';
 
 import { registerIpc } from './main/ipc';
 import { acquireSingleInstanceLock } from './main/lifecycle';
@@ -59,6 +60,10 @@ if (!started && isPrimaryInstance) {
   app.whenReady().then(async () => {
     const store = await CatchStore.open(app.getPath('userData'));
     registerIpc(store, rendererEntryUrl);
+    installPermissionHandlers(
+      session.defaultSession,
+      MAIN_WINDOW_VITE_DEV_SERVER_URL,
+    );
     createWindow();
 
     // On OS X it's common to re-create a window in the app when the

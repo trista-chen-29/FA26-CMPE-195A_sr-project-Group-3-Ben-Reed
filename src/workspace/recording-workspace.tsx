@@ -19,6 +19,11 @@ import { Button } from '../components/ui/button';
 import { Checkbox } from '../components/ui/checkbox';
 import { Input } from '../components/ui/input';
 import { Label } from '../components/ui/label';
+import {
+  MicrophoneError,
+  startMicrophone,
+  type MicrophoneCapture,
+} from '../audio/microphone';
 import type { CatchApi } from '../shared/api';
 import type { Recording, RecordingSummary } from '../shared/contracts';
 import { ConsentDialog } from './consent-dialog';
@@ -26,7 +31,7 @@ import { sampleLecture } from './fixtures';
 import { getWorkspaceApi, unwrap } from './preview-api';
 
 type Props = { api?: CatchApi; preview?: boolean };
-type Capture = { startedAt: number };
+type Capture = { startedAt: number; microphone: MicrophoneCapture };
 const defaultLectureTitle = 'Untitled lecture';
 const panelHeading = 'mb-4 flex items-center justify-between gap-3';
 const panelTitle = 'flex items-center gap-2 font-serif text-xl';
@@ -55,6 +60,15 @@ export function RecordingWorkspace({ api, preview }: Props) {
   const [selected, setSelected] = useState<Recording | null>(null);
   const [title, setTitle] = useState(defaultLectureTitle);
   const [capture, setCapture] = useState<Capture | null>(null);
+  // Mirrors `capture` for callbacks that outlive a render: device loss and
+  // unmount must reach the live microphone, not a stale closure.
+  const captureRef = useRef<Capture | null>(null);
+  const [level, setLevel] = useState(0);
+  // Playable clips for this session's recordings, keyed by recording id.
+  // In memory only until #3 persists audio; revoked on unmount.
+  const [clips, setClips] = useState<Record<string, string>>({});
+  const clipUrls = useRef<string[]>([]);
+  const deviceLost = useRef<() => void>(() => {});
   const mounted = useRef(false);
   const previewRecordings = useRef(
     new Map([[sampleLecture.id, sampleLecture]]),
@@ -116,6 +130,16 @@ export function RecordingWorkspace({ api, preview }: Props) {
     return () => window.clearInterval(timer);
   }, [capture]);
 
+  useEffect(
+    () => () => {
+      captureRef.current?.microphone.cancel();
+      captureRef.current = null;
+      for (const url of clipUrls.current) URL.revokeObjectURL(url);
+      clipUrls.current = [];
+    },
+    [],
+  );
+
   useEffect(() => {
     if (busy || mode === previousMode.current) return;
     previousMode.current = mode;
@@ -138,8 +162,12 @@ export function RecordingWorkspace({ api, preview }: Props) {
     setError('');
     try {
       await operation();
-    } catch {
-      setError('The action could not be completed. Please retry.');
+    } catch (caught) {
+      setError(
+        caught instanceof MicrophoneError
+          ? caught.message
+          : 'The action could not be completed. Please retry.',
+      );
     } finally {
       actionLock.current = false;
       setBusy(false);
@@ -159,34 +187,63 @@ export function RecordingWorkspace({ api, preview }: Props) {
         return;
       }
       if (!title.trim()) return;
-      setCapture({ startedAt: Date.now() });
+      // macOS shows its own prompt here; other platforms resolve true.
+      const granted = unwrap(await client.requestMicrophoneAccess());
+      if (!mounted.current) return;
+      if (!granted) throw new MicrophoneError('permission-denied');
+      const microphone = await startMicrophone({
+        onLevel: setLevel,
+        onDeviceLost: () => deviceLost.current(),
+      });
+      if (!mounted.current) {
+        microphone.cancel();
+        return;
+      }
+      const next = { startedAt: Date.now(), microphone };
+      captureRef.current = next;
+      setCapture(next);
       setElapsed(0);
       setSelected(null);
     });
 
-  const stop = () => {
-    if (!capture || !isPreview) return;
-    // UI state only: no microphone, audio persistence or inference calls.
-    const recording: Recording = {
-      ...sampleLecture,
-      id: crypto.randomUUID(),
-      title: title.trim(),
-      startedAt: capture.startedAt,
-      timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
-      durationMs: Math.max(0, Date.now() - capture.startedAt),
-      status: 'processing',
-      transcript: '',
-      tasks: [],
-    };
-    previewRecordings.current.set(recording.id, recording);
-    setHistory((previous) => [recording, ...previous]);
-    setCapture(null);
-    setSelected(recording);
-  };
+  const stop = (afterStop?: string) =>
+    perform(async () => {
+      const current = captureRef.current;
+      if (!current || !isPreview) return;
+      const clip = await current.microphone.stop();
+      captureRef.current = null;
+      if (!mounted.current) return;
+      // Audio stays in memory; persistence and transcription come later.
+      const recording: Recording = {
+        ...sampleLecture,
+        id: crypto.randomUUID(),
+        title: title.trim(),
+        startedAt: current.startedAt,
+        timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+        durationMs: Math.max(0, Date.now() - current.startedAt),
+        status: 'processing',
+        transcript: '',
+        tasks: [],
+      };
+      const url = URL.createObjectURL(clip.blob);
+      clipUrls.current.push(url);
+      setClips((previous) => ({ ...previous, [recording.id]: url }));
+      previewRecordings.current.set(recording.id, recording);
+      setHistory((previous) => [recording, ...previous]);
+      setCapture(null);
+      setLevel(0);
+      setSelected(recording);
+      if (afterStop) setError(afterStop);
+    });
+  deviceLost.current = () =>
+    void stop(new MicrophoneError('device-lost').message);
 
   const cancel = () => {
+    captureRef.current?.microphone.cancel();
+    captureRef.current = null;
     setCapture(null);
     setElapsed(0);
+    setLevel(0);
   };
 
   const completeSample = () => {
@@ -238,9 +295,9 @@ export function RecordingWorkspace({ api, preview }: Props) {
       </div>
       {isPreview && (
         <p className="mb-6 text-xs leading-relaxed text-muted-foreground">
-          Try the controls with a simulated recording. No microphone is used, no
-          model is downloaded, and sample lectures stay in memory until you
-          reload.
+          Recordings use your microphone and stay in memory until you reload.
+          Transcripts and tasks are still sample data, and no model is
+          downloaded.
         </p>
       )}
       {error && (
@@ -281,7 +338,7 @@ export function RecordingWorkspace({ api, preview }: Props) {
               {!loaded
                 ? 'Loading workspace…'
                 : mode === 'recording'
-                  ? 'Recording preview — no microphone in use'
+                  ? 'Recording — microphone in use'
                   : mode === 'processing'
                     ? isPreview
                       ? 'Processing sample lecture…'
@@ -289,8 +346,26 @@ export function RecordingWorkspace({ api, preview }: Props) {
                     : 'Idle — ready for a new lecture'}
             </div>
           </div>
+          {mode === 'recording' && (
+            <div
+              role="meter"
+              aria-label="Microphone level"
+              aria-valuemin={0}
+              aria-valuemax={100}
+              aria-valuenow={Math.round(level * 100)}
+              className="ml-auto h-1.5 w-16 overflow-hidden rounded-full bg-sage/20 md:w-24"
+            >
+              <div
+                className="h-full rounded-full bg-sage transition-[width] duration-100"
+                style={{ width: `${level * 100}%` }}
+              />
+            </div>
+          )}
           <span
-            className="ml-auto text-lg tracking-wider text-muted-foreground tabular-nums md:text-xl"
+            className={cn(
+              'text-lg tracking-wider text-muted-foreground tabular-nums md:text-xl',
+              mode !== 'recording' && 'ml-auto',
+            )}
             aria-label={`Lecture duration ${formatDuration(duration)}`}
           >
             {formatDuration(duration)}
@@ -320,10 +395,10 @@ export function RecordingWorkspace({ api, preview }: Props) {
                   ref={stopButton}
                   className="h-10 px-3.5"
                   disabled={busy}
-                  onClick={stop}
+                  onClick={() => void stop()}
                 >
                   <Square />
-                  Stop preview
+                  Stop recording
                 </Button>
                 <Button
                   variant="outline"
@@ -332,7 +407,7 @@ export function RecordingWorkspace({ api, preview }: Props) {
                   onClick={cancel}
                 >
                   <X />
-                  Cancel preview
+                  Cancel recording
                 </Button>
               </>
             ) : mode === 'processing' ? (
@@ -395,14 +470,20 @@ export function RecordingWorkspace({ api, preview }: Props) {
                   onClick={start}
                 >
                   <Mic />
-                  {isPreview
-                    ? 'Start preview recording'
-                    : 'Recording coming in #3'}
+                  {isPreview ? 'Start recording' : 'Recording coming in #3'}
                 </Button>
               </>
             )}
           </div>
         </div>
+        {selected && clips[selected.id] && (
+          <audio
+            controls
+            src={clips[selected.id]}
+            aria-label={`Play recording of ${selected.title}`}
+            className="mb-4 h-10 w-full"
+          />
+        )}
         <div className="flex flex-wrap items-center gap-1.5 border-t border-sage/20 pt-3 text-[11px] text-muted-foreground">
           <ShieldCheck className="size-3.5" aria-hidden="true" />
           <span>
@@ -461,8 +542,8 @@ export function RecordingWorkspace({ api, preview }: Props) {
                     ? 'Finish sample processing to explore the transcript and tasks.'
                     : 'Your transcript will appear after local processing.'
                   : mode === 'recording'
-                    ? 'Stop the preview to see the processing state.'
-                    : 'Start a preview recording or choose a sample from History.'}
+                    ? 'Stop the recording to see the processing state.'
+                    : 'Start a recording or choose a sample from History.'}
               </p>
             </div>
           )}
