@@ -103,18 +103,59 @@ recorder card) and change nothing about the recording itself.
    last 3 s at 15 s. The audio before the cut is committed with a normal
    request, which is never dropped; committed text is shown in seq order and
    the provisional text stays on screen until its commit lands.
-4. Silent windows are skipped without running the model, Whisper's
-   non-speech markers (`[BLANK_AUDIO]`, `(music)`) are removed, and a failed
-   segment is dropped (the full pass covers it).
+4. Audio without enough speech is never sent to the model, speech is trimmed
+   of surrounding noise, and invented text is filtered (see "Noise and
+   invented text" below). A failed segment is dropped (the full pass covers
+   it).
 5. Recording start calls `load()`, so captions are not held up by loading the
    model. The label shows loading progress, then "Live · ~N s behind".
 6. After Stop, the full-clip transcription replaces the live text. If it fails
    or returns nothing, the live text is kept and an alert says so.
 
-Quiet frames are below max(0.002, min(2.5 × the 15th-percentile frame RMS,
-0.35 × the median)), so pauses are found in noisy rooms without continuous
-speech reading as quiet. A window is silent when fewer than three 30 ms frames
-reach 0.006 RMS, which errs towards running the model.
+Quiet frames (for finding cuts) are below max(0.002, min(2.5 × the
+15th-percentile frame RMS, 0.35 × the median)), so pauses are found in noisy
+rooms without continuous speech reading as quiet.
+
+### Noise and invented text
+
+Whisper turns noise into text: "Thank you.", "You", "The", or decoding loops
+such as one phrase repeated 22 times. A fixed silence threshold (0.006 RMS)
+let steady room noise (~0.012–0.017 RMS from a fan or headset) through, so
+both live captions and the full pass invented text. Three guards apply now:
+
+1. **Speech gate** (`speechRegion`, `NoiseFloor` in `segmenter.ts`). The
+   noise floor is the 10th-percentile 30 ms frame level over the last 10 s;
+   gaps between words expose the noise underneath speech. A frame is speech
+   at or above max(0.006, 3 × floor), about +10 dB over the room. Audio with
+   under 250 ms of speech is not sent to the model.
+2. **Trimming.** Speech is sent with 200 ms before and 300 ms after it, not
+   the noise beyond, because Whisper appends invented words to trailing noise.
+   Committed segment timestamps follow the trimmed range.
+3. **Text filters** (`hallucination.ts`). Non-speech markers are removed;
+   output with few distinct word trigrams (a loop) is dropped; Whisper's stock
+   noise phrases ("Thank you.", "Thanks for watching!", "You", …) are dropped
+   only when the audio held under 1 s of speech, so a lecturer clearly saying
+   "Thank you" is kept.
+
+The full pass after Stop builds a speech map of the whole clip (floor taken
+over the clip) before handing the samples to the worker. A clip without
+speech skips the model and shows "No speech detected"; transcript chunks
+whose time range (±200 ms) held under 250 ms of speech are dropped, and the
+text filters apply to the rest.
+
+Measured with a 37 s fixture of two espeak sentences in brown noise
+(~0.012 RMS, ~0.017 in noise-only stretches):
+
+|                                       | Before                                                          | After                                       |
+| ------------------------------------- | --------------------------------------------------------------- | ------------------------------------------- |
+| Live text in 30 s of noise-only audio | "The", "You", "So, we're going to be in the water.", a 22× loop | none                                        |
+| Full pass                             | second sentence lost ("free capture free before Thursday.")     | second sentence garbled and partly repeated |
+
+The remaining full-pass error comes from Whisper merging its overlapping
+30 s windows over noisy audio, not from noise-only text. Transcribing detected
+speech regions separately would avoid it and is planned with bounded
+long-lecture chunking. Energy gating does not handle non-stationary noise
+(typing, chatter, chairs) as well as a neural VAD such as Silero would.
 
 ### Measured latency
 
@@ -127,6 +168,9 @@ its final word appearing in the transcript panel (polled every 50 ms).
 | ---------------- | ------ | ------------------- | -------------------- |
 | WebGPU fp16 + q4 | 166 ms | 381 ms              | 1.7 s                |
 | WASM q8          | 4.1 s  | 5.0 s               | 6.3 s                |
+
+With the speech gate (same fixture, WebGPU): median 316 ms, worst 462 ms,
+full pass 1.8 s.
 
 WebGPU meets the 2 s target with a wide margin; CPU-only machines do not. The
 lag label is a lower bound: it is the age of the newest captioned audio when

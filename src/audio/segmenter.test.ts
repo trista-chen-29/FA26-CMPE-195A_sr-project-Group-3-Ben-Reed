@@ -3,26 +3,41 @@ import {
   defaultSegmenterOptions as options,
   findCut,
   frameRms,
-  isSilent,
+  NoiseFloor,
+  speechMap,
+  speechMsBetween,
+  speechRegion,
 } from './segmenter';
 
 const rate = options.sampleRate;
 
-// Synthetic fixtures: "speech" is a 220 Hz tone, silence is a faint hiss.
-function build(...parts: Array<['speech' | 'silence', number]>) {
+// Synthetic fixtures: "speech" is a steady 220 Hz tone, "words" are tone
+// bursts with the short gaps real speech has (240 ms on, 60 ms off), "noise"
+// is steady room noise at ~0.015 RMS, and silence is a faint hiss.
+type Kind = 'speech' | 'words' | 'noise' | 'silence';
+function build(...parts: Array<[Kind, number]>) {
   const total = parts.reduce((sum, [, ms]) => sum + (ms * rate) / 1000, 0);
   const samples = new Float32Array(total);
   let offset = 0;
   let seed = 1;
+  const random = () => {
+    seed = (seed * 16807) % 2147483647;
+    return (seed / 2147483647) * 2 - 1;
+  };
   for (const [kind, ms] of parts) {
     const length = (ms * rate) / 1000;
     for (let i = 0; i < length; i++) {
-      seed = (seed * 16807) % 2147483647;
-      const hiss = ((seed / 2147483647) * 2 - 1) * 0.0005;
+      const hiss = random() * 0.0005;
+      const tone = 0.1 * Math.sin((2 * Math.PI * 220 * (offset + i)) / rate);
+      const inWord = i % (0.3 * rate) < 0.24 * rate;
       samples[offset + i] =
         kind === 'speech'
-          ? 0.1 * Math.sin((2 * Math.PI * 220 * (offset + i)) / rate) + hiss
-          : hiss;
+          ? tone + hiss
+          : kind === 'words'
+            ? (inWord ? tone : 0) + hiss
+            : kind === 'noise'
+              ? random() * 0.026
+              : hiss;
     }
     offset += length;
   }
@@ -39,14 +54,70 @@ it('measures RMS per 30 ms frame', () => {
   expect(frames[19]).toBeLessThan(0.001);
 });
 
-it('treats near-silence as silent and speech as speech', () => {
-  expect(isSilent(build(['silence', 3000]))).toBe(true);
-  expect(isSilent(new Float32Array(16_000))).toBe(true);
-  expect(isSilent(build(['speech', 3000]))).toBe(false);
-  // A short word in a long quiet window still counts as speech.
-  expect(isSilent(build(['silence', 2000], ['speech', 200]))).toBe(false);
-  // A click shorter than three frames does not.
-  expect(isSilent(build(['silence', 2000], ['speech', 60]))).toBe(true);
+function floorOf(samples: Float32Array) {
+  const noise = new NoiseFloor();
+  noise.add(samples);
+  return noise.value;
+}
+
+it('tracks the room noise floor, not the speech over it', () => {
+  expect(floorOf(build(['silence', 3000]))).toBeLessThan(0.001);
+  expect(floorOf(build(['noise', 3000]))).toBeCloseTo(0.015, 2);
+  // Gaps between words expose the noise underneath.
+  const room = build(['noise', 3000]);
+  const mixed = build(['words', 3000]).map((sample, i) => sample + room[i]);
+  expect(floorOf(mixed)).toBeLessThan(0.03);
+});
+
+it('builds the floor from odd-sized blocks and forgets old audio', () => {
+  const noise = new NoiseFloor();
+  const quiet = build(['silence', 2000]);
+  for (let i = 0; i < quiet.length; i += 1000)
+    noise.add(quiet.subarray(i, i + 1000));
+  expect(noise.value).toBeLessThan(0.001);
+  noise.add(build(['noise', 11_000]));
+  expect(noise.value).toBeCloseTo(0.015, 2);
+});
+
+it('finds no speech in steady room noise above the old fixed threshold', () => {
+  // ~0.015 RMS: louder than the 0.006 absolute minimum, so a fixed threshold
+  // would send this to Whisper.
+  const room = build(['noise', 4000]);
+  expect(speechRegion(room, floorOf(room))).toBeNull();
+});
+
+it('finds words over room noise and trims the noise around them', () => {
+  const noise = build(['noise', 6000]);
+  const speech = build(['noise', 2000], ['words', 1200], ['noise', 2800]);
+  const samples = speech.map((sample, i) =>
+    i >= 2 * rate && i < 3.2 * rate ? sample + noise[i] : sample,
+  );
+  const region = speechRegion(samples, floorOf(noise))!;
+  expect(region).not.toBeNull();
+  expect(seconds(region.start)).toBeCloseTo(1.8, 1);
+  // The last burst ends at 3.14 s; 300 ms of padding follows it.
+  expect(seconds(region.end)).toBeCloseTo(3.44, 1);
+  expect(region.speechMs).toBeGreaterThanOrEqual(900);
+});
+
+it('keeps quiet-room speech and ignores clicks', () => {
+  const quiet = floorOf(build(['silence', 2000]));
+  expect(
+    speechRegion(build(['silence', 2000], ['words', 600]), quiet),
+  ).not.toBeNull();
+  // Shorter than the 250 ms minimum.
+  expect(
+    speechRegion(build(['silence', 2000], ['speech', 150]), quiet),
+  ).toBeNull();
+});
+
+it('maps speech across a whole clip for checking transcript chunks', () => {
+  const map = speechMap(
+    build(['silence', 2000], ['words', 3000], ['silence', 2000]),
+  );
+  expect(speechMsBetween(map, 0, 1950)).toBe(0);
+  expect(speechMsBetween(map, 2000, 5000)).toBeGreaterThan(2000);
+  expect(speechMsBetween(map, 5000, 7000)).toBeLessThan(100);
 });
 
 it('waits for at least five seconds before cutting', () => {

@@ -71,8 +71,11 @@ it('explains the local recording boundaries before acceptance', async () => {
     within(dialog).getByText(/it does not upload your audio/),
   ).toBeTruthy();
   expect(within(dialog).getByText(/recordings stay in memory/)).toBeTruthy();
-  expect(document.activeElement).toBe(
-    within(dialog).getByRole('heading', { name: 'Before you record' }),
+  // Base UI moves focus into the popup a frame after it opens.
+  await waitFor(() =>
+    expect(document.activeElement).toBe(
+      within(dialog).getByRole('heading', { name: 'Before you record' }),
+    ),
   );
   expect(
     (

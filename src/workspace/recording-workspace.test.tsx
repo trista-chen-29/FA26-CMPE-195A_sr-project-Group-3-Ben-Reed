@@ -38,7 +38,15 @@ vi.mock('../audio/microphone', async (importOriginal) => ({
 const microphoneStart = vi.mocked(startMicrophone);
 
 // No model download or worker in tests either.
-const decodedSamples = new Float32Array(16_000);
+// Word-like tone bursts (240 ms on, 60 ms off): the speech gate needs the
+// gaps real speech has to tell it from steady noise.
+const wordAt = (sample: number) =>
+  sample % 4800 < 3840
+    ? 0.1 * Math.sin((2 * Math.PI * 220 * sample) / 16_000)
+    : 0;
+const decodedSamples = Float32Array.from({ length: 32_000 }, (_, i) =>
+  wordAt(i),
+);
 vi.mock('../audio/decode', () => ({
   decodeForWhisper: vi.fn(),
 }));
@@ -150,8 +158,11 @@ describe('first-run recording consent', () => {
     expect(
       within(dialog).getByText(/it does not upload your audio/),
     ).toBeTruthy();
-    expect(document.activeElement).toBe(
-      screen.getByRole('heading', { name: 'Before you record' }),
+    // Base UI moves focus into the popup a frame after it opens.
+    await waitFor(() =>
+      expect(document.activeElement).toBe(
+        screen.getByRole('heading', { name: 'Before you record' }),
+      ),
     );
     expect(
       (
@@ -776,15 +787,48 @@ describe('local transcription', () => {
     expect(error).not.toHaveBeenCalled();
     expect(whisper.listeners.size).toBe(0);
   });
+
+  it('skips the model for a recording with no speech', async () => {
+    vi.mocked(decodeForWhisper).mockResolvedValueOnce(
+      Float32Array.from({ length: 32_000 }, (_, i) => 0.02 * Math.sin(i * 1.7)),
+    );
+    await recordAndStop();
+    await screen.findByText('No speech detected');
+    expect(whisper.transcribe).not.toHaveBeenCalledWith(decodedSamples);
+    expect(
+      whisper.transcribe.mock.calls.some(
+        ([, options]) => !options?.replaceable,
+      ),
+    ).toBe(false);
+  });
+
+  it('drops full-pass text invented over the quiet parts', async () => {
+    // Speech for the first 2 s, then 3 s of near-silence.
+    vi.mocked(decodeForWhisper).mockResolvedValueOnce(
+      Float32Array.from({ length: 80_000 }, (_, i) =>
+        i < 32_000 ? wordAt(i) : 0,
+      ),
+    );
+    whisper.transcribe.mockResolvedValueOnce({
+      ...whisperResult(''),
+      segments: [
+        { seq: 0, startMs: 0, endMs: 2000, text: ' Hello class.' },
+        { seq: 1, startMs: 2500, endMs: 5000, text: ' Thank you.' },
+      ],
+    });
+    await recordAndStop();
+    await screen.findByText('Hello class.');
+    expect(screen.queryByText(/Thank you/)).toBeNull();
+  });
 });
 
 describe('live captions', () => {
-  const speech = () => {
-    const block = new Float32Array(1600);
-    for (let i = 0; i < block.length; i++)
-      block[i] = 0.1 * Math.sin((2 * Math.PI * 220 * i) / 16_000);
-    return block;
-  };
+  let clock = 0;
+  beforeEach(() => {
+    clock = 0;
+  });
+  const speech = () =>
+    Float32Array.from({ length: 1600 }, () => wordAt(clock++));
   const speak = (ms: number) =>
     act(() => {
       for (let t = 0; t < ms; t += 100) lastCapture.options.onPcm?.(speech());
@@ -830,7 +874,7 @@ describe('live captions', () => {
     await renderReady();
     await start();
     whisper.transcribe.mockResolvedValueOnce(whisperResult('Good morning'));
-    await speak(300);
+    await speak(400);
     await screen.findByText('Good morning');
     expect(whisper.transcribe).toHaveBeenCalledWith(expect.any(Float32Array), {
       replaceable: true,
@@ -852,7 +896,7 @@ describe('live captions', () => {
       if (options?.replaceable) return whisperResult('Live words');
       return whisperResult('Live words.');
     });
-    await speak(300);
+    await speak(400);
     await screen.findByText('Live words');
     whisper.transcribe.mockImplementation(async (samples: Float32Array) =>
       samples === decodedSamples
@@ -872,7 +916,7 @@ describe('live captions', () => {
   it('clears captions on cancel', async () => {
     await renderReady();
     await start();
-    await speak(300);
+    await speak(400);
     await screen.findByText('Hello class.');
     fireEvent.click(screen.getByRole('button', { name: 'Cancel recording' }));
     await screen.findByText('Idle — ready for a new lecture');

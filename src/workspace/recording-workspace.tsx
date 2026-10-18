@@ -27,6 +27,11 @@ import {
   type MicrophoneCapture,
 } from '../audio/microphone';
 import { decodeForWhisper } from '../audio/decode';
+import {
+  defaultSegmenterOptions,
+  speechMap,
+  speechMsBetween,
+} from '../audio/segmenter';
 import type { CatchApi } from '../shared/api';
 import {
   defaultPreferences,
@@ -38,6 +43,7 @@ import {
   type Backend,
   type LoadProgress,
 } from '../transcription/protocol';
+import { filterSegments } from '../transcription/hallucination';
 import { LiveCaptioner, type LiveState } from '../transcription/live';
 import { getWhisperClient } from '../transcription/whisper-client';
 import { ConsentDialog } from './consent-dialog';
@@ -429,19 +435,30 @@ export function RecordingWorkspace({ api, preview }: Props) {
     );
     let next: Recording;
     try {
-      const result = await whisper.transcribe(await decodeForWhisper(blob));
+      const samples = await decodeForWhisper(blob);
+      // Measured before the samples are transferred to the worker. A clip
+      // with no speech skips the model, which would invent text for noise.
+      const map = speechMap(samples);
+      const minSpeechMs = defaultSegmenterOptions.minSpeechMs;
+      const hasSpeech = speechMsBetween(map, 0, Infinity) >= minSpeechMs;
+      const result = hasSpeech ? await whisper.transcribe(samples) : null;
       // The full pass replaces live captions; they only fill in for an
       // empty result.
-      const text = result.segments.map((segment) => segment.text).join(' ');
+      const text = result
+        ? filterSegments(result.segments, map, minSpeechMs)
+            .map((segment) => segment.text)
+            .join(' ')
+        : '';
       next = {
         ...recording,
         status: 'ready',
         transcript: text || (await liveText),
       };
-      setBackends((previous) => ({
-        ...previous,
-        [recording.id]: result.backend,
-      }));
+      if (result)
+        setBackends((previous) => ({
+          ...previous,
+          [recording.id]: result.backend,
+        }));
     } catch (caught) {
       const message =
         caught instanceof TranscriptionError

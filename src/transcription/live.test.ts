@@ -1,15 +1,24 @@
 import { beforeEach, expect, it, vi } from 'vitest';
 import type { TranscriptionResult } from '../shared/contracts';
-import { cleanCaption, LiveCaptioner, type LiveState } from './live';
+import { LiveCaptioner, type LiveState } from './live';
 import type { TranscribeOptions } from './whisper-client';
 import { TranscriptionError } from './protocol';
 
 const rate = 16_000;
-const block = (kind: 'speech' | 'silence', ms = 100) => {
+type Kind = 'speech' | 'silence' | 'noise';
+// "speech" is word-like tone bursts (240 ms on, 60 ms off) on a running
+// clock so bursts continue across blocks; "noise" is steady room noise at
+// ~0.015 RMS, which a fixed silence threshold would treat as speech.
+let clock = 0;
+let seed = 1;
+const block = (kind: Kind, ms = 100) => {
   const samples = new Float32Array((rate * ms) / 1000);
-  if (kind === 'speech')
-    for (let i = 0; i < samples.length; i++)
-      samples[i] = 0.1 * Math.sin((2 * Math.PI * 220 * i) / rate);
+  for (let i = 0; i < samples.length; i++, clock++) {
+    seed = (seed * 16807) % 2147483647;
+    if (kind === 'noise') samples[i] = ((seed / 2147483647) * 2 - 1) * 0.026;
+    else if (kind === 'speech' && clock % (0.3 * rate) < 0.24 * rate)
+      samples[i] = 0.1 * Math.sin((2 * Math.PI * 220 * clock) / rate);
+  }
   return samples;
 };
 
@@ -47,7 +56,7 @@ function captioner() {
     now: () => now,
   });
 }
-function push(live: LiveCaptioner, kind: 'speech' | 'silence', ms: number) {
+function push(live: LiveCaptioner, kind: Kind, ms: number) {
   for (let t = 0; t < ms; t += 100) {
     now += 100;
     live.push(block(kind));
@@ -58,22 +67,21 @@ beforeEach(() => {
   calls = [];
   now = 0;
   states = [];
-});
-
-it('cleans Whisper non-speech markers out of captions', () => {
-  expect(cleanCaption(' [BLANK_AUDIO] ')).toBe('');
-  expect(cleanCaption('(music) Hello  *coughs* there.')).toBe('Hello there.');
-  expect(cleanCaption(' . ')).toBe('');
+  clock = 0;
+  seed = 1;
 });
 
 it('runs one replaceable pass at a time once enough new audio arrives', async () => {
   const live = captioner();
   push(live, 'speech', 200);
   expect(calls).toHaveLength(0);
+  // 300 ms of audio holds only 240 ms of speech: below the 250 ms minimum.
+  push(live, 'speech', 100);
+  expect(calls).toHaveLength(0);
   push(live, 'speech', 100);
   expect(calls).toHaveLength(1);
   expect(calls[0].options).toEqual({ replaceable: true });
-  expect(calls[0].samples).toHaveLength(0.3 * rate);
+  expect(calls[0].samples).toHaveLength(0.4 * rate);
   push(live, 'speech', 1000);
   expect(calls).toHaveLength(1);
 
@@ -87,7 +95,7 @@ it('runs one replaceable pass at a time once enough new audio arrives', async ()
   });
   // The next pass covers everything buffered so far.
   expect(calls).toHaveLength(2);
-  expect(calls[1].samples).toHaveLength(1.3 * rate);
+  expect(calls[1].samples).toHaveLength(1.4 * rate);
 });
 
 it('skips silent windows without running the model', () => {
@@ -96,12 +104,39 @@ it('skips silent windows without running the model', () => {
   expect(calls).toHaveLength(0);
 });
 
+it('never sends steady room noise to the model', async () => {
+  const live = captioner();
+  push(live, 'noise', 8000);
+  expect(calls).toHaveLength(0);
+  expect(await live.finish()).toEqual([]);
+  expect(calls).toHaveLength(0);
+});
+
+it('trims room noise around speech before transcribing', async () => {
+  const live = captioner();
+  push(live, 'noise', 3000);
+  // Words over the same room noise.
+  for (let t = 0; t < 1200; t += 100) {
+    now += 100;
+    const words = block('speech');
+    const noise = block('noise');
+    live.push(words.map((sample, i) => sample + noise[i]));
+  }
+  calls[0].resolve('Good');
+  await flush();
+  // The window now holds 4.2 s, but only the 1.2 s of words and the 200 ms
+  // before them are sent (the window ends with the last word).
+  const sent = calls.at(-1)!.samples;
+  expect(calls).toHaveLength(2);
+  expect(sent.length / rate).toBeCloseTo(1.4, 1);
+});
+
 it('commits at a pause, keeping the provisional text until the commit lands', async () => {
   const live = captioner();
-  push(live, 'speech', 300);
+  push(live, 'speech', 400);
   calls[0].resolve('Today we talk about sorting');
   await flush();
-  push(live, 'speech', 4700);
+  push(live, 'speech', 4600);
   push(live, 'silence', 600);
   const commit = calls.find((call) => !call.options);
   expect(commit).toBeDefined();
@@ -133,8 +168,8 @@ it('keeps committed text in order when segments finish out of order', async () =
 
 it('ignores a provisional result made stale by a commit', async () => {
   const live = captioner();
-  push(live, 'speech', 300);
-  push(live, 'speech', 4700);
+  push(live, 'speech', 400);
+  push(live, 'speech', 4600);
   push(live, 'silence', 600);
   calls[0].resolve('stale words');
   await flush();
@@ -158,7 +193,7 @@ it('drops a failed segment and keeps the rest', async () => {
 
 it('tolerates superseded provisional passes', async () => {
   const live = captioner();
-  push(live, 'speech', 300);
+  push(live, 'speech', 400);
   calls[0].reject(new TranscriptionError('superseded'));
   await flush();
   push(live, 'speech', 300);
@@ -180,8 +215,11 @@ it('commits the tail on finish and returns timed segments', async () => {
     'First part.',
     'Tail.',
   ]);
+  // Timestamps follow the trimmed speech: the second segment starts 200 ms
+  // before its first word, after the pause the first one was cut in.
   expect(segments[0].startMs).toBe(0);
-  expect(segments[0].endMs).toBe(segments[1].startMs);
+  expect(segments[0].endMs).toBeLessThanOrEqual(segments[1].startMs);
+  expect(segments[1].startMs).toBeCloseTo(5400, -2);
   expect(segments[1].endMs).toBe(6600);
   expect(last().provisional).toBe('');
 
@@ -193,7 +231,7 @@ it('commits the tail on finish and returns timed segments', async () => {
 
 it('emits nothing after cancel', async () => {
   const live = captioner();
-  push(live, 'speech', 300);
+  push(live, 'speech', 400);
   live.cancel();
   const count = states.length;
   calls[0].resolve('late');

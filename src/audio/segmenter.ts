@@ -15,11 +15,19 @@ export type SegmenterOptions = {
   minQuietRms: number;
   quietFactor: number;
   medianFactor: number;
-  // A window is silent when fewer than minSpeechFrames reach speechRms.
-  // Deliberately conservative: skipping speech loses words, while letting
-  // noise through only costs a model run.
+  // A frame is speech at or above max(speechRms, noise floor * snrFactor).
+  // Judging against the room's noise floor (not a fixed level) keeps steady
+  // fan, HVAC and headset noise from reaching Whisper, which turns noise into
+  // invented text ("Thank you.", repetition loops).
   speechRms: number;
-  minSpeechFrames: number;
+  snrFactor: number;
+  // Audio with less speech than this is not sent to the model at all.
+  minSpeechMs: number;
+  // The noise floor is the 10th-percentile frame level over this long.
+  noiseWindowMs: number;
+  // Speech is sent with this much context around it, not the noise beyond.
+  paddingBeforeMs: number;
+  paddingAfterMs: number;
 };
 
 export const defaultSegmenterOptions: SegmenterOptions = {
@@ -32,7 +40,11 @@ export const defaultSegmenterOptions: SegmenterOptions = {
   quietFactor: 2.5,
   medianFactor: 0.35,
   speechRms: 0.006,
-  minSpeechFrames: 3,
+  snrFactor: 3,
+  minSpeechMs: 250,
+  noiseWindowMs: 10_000,
+  paddingBeforeMs: 200,
+  paddingAfterMs: 300,
 };
 
 const frameSize = (options: SegmenterOptions) =>
@@ -68,15 +80,89 @@ function quietThreshold(frames: Float32Array, options: SegmenterOptions) {
   );
 }
 
-export function isSilent(
-  samples: Float32Array,
+export function percentile(values: ArrayLike<number>, fraction: number) {
+  if (!values.length) return 0;
+  const sorted = Float32Array.from(values).sort();
+  return sorted[
+    Math.min(sorted.length - 1, Math.floor(sorted.length * fraction))
+  ];
+}
+
+// Rolling estimate of the room's noise level. Real speech has gaps between
+// words and phrases, so the quietest tenth of recent frames tracks the noise
+// underneath it rather than the speech.
+export class NoiseFloor {
+  private frames: number[] = [];
+  private carry = new Float32Array(0);
+
+  constructor(
+    private readonly options: SegmenterOptions = defaultSegmenterOptions,
+  ) {}
+
+  add(samples: Float32Array) {
+    const joined = new Float32Array(this.carry.length + samples.length);
+    joined.set(this.carry);
+    joined.set(samples, this.carry.length);
+    const frames = frameRms(joined, this.options);
+    this.carry = joined.slice(frames.length * frameSize(this.options));
+    this.frames.push(...frames);
+    const keep = Math.ceil(this.options.noiseWindowMs / this.options.frameMs);
+    if (this.frames.length > keep)
+      this.frames.splice(0, this.frames.length - keep);
+  }
+
+  get value() {
+    return percentile(this.frames, 0.1);
+  }
+}
+
+export function speechThreshold(
+  floor: number,
   options: SegmenterOptions = defaultSegmenterOptions,
-): boolean {
-  let speech = 0;
-  for (const rms of frameRms(samples, options))
-    if (rms >= options.speechRms && ++speech >= options.minSpeechFrames)
-      return false;
-  return true;
+) {
+  return Math.max(options.speechRms, floor * options.snrFactor);
+}
+
+export type SpeechRegion = {
+  // Sample range covering the speech plus padding.
+  start: number;
+  end: number;
+  speechMs: number;
+};
+
+// The part of `samples` worth transcribing, or null when it holds too little
+// speech. Leading and trailing noise is trimmed (keeping some padding) because
+// Whisper tends to append invented words to it.
+export function speechRegion(
+  samples: Float32Array,
+  floor: number,
+  options: SegmenterOptions = defaultSegmenterOptions,
+): SpeechRegion | null {
+  const size = frameSize(options);
+  const threshold = speechThreshold(floor, options);
+  const frames = frameRms(samples, options);
+  let first = -1;
+  let last = -1;
+  let count = 0;
+  frames.forEach((rms, frame) => {
+    if (rms < threshold) return;
+    if (first < 0) first = frame;
+    last = frame;
+    count++;
+  });
+  const speechMs = count * options.frameMs;
+  if (speechMs < options.minSpeechMs) return null;
+  return {
+    start: Math.max(
+      0,
+      first * size - samplesFor(options.paddingBeforeMs, options),
+    ),
+    end: Math.min(
+      samples.length,
+      (last + 1) * size + samplesFor(options.paddingAfterMs, options),
+    ),
+    speechMs,
+  };
 }
 
 // Returns the sample index to cut at, or null to keep growing the window.
@@ -119,4 +205,37 @@ export function findCut(
   for (let frame = searchFrom; frame < frames.length; frame++)
     if (frames[frame] < frames[quietest]) quietest = frame;
   return quietest * size + Math.floor(size / 2);
+}
+
+// Frame levels for a whole clip, kept so transcript chunks can be checked
+// against the audio after it has been handed to the worker.
+export type SpeechMap = {
+  frames: Float32Array;
+  threshold: number;
+  frameMs: number;
+};
+
+export function speechMap(
+  samples: Float32Array,
+  options: SegmenterOptions = defaultSegmenterOptions,
+): SpeechMap {
+  const frames = frameRms(samples, options);
+  return {
+    frames,
+    threshold: speechThreshold(percentile(frames, 0.1), options),
+    frameMs: options.frameMs,
+  };
+}
+
+export function speechMsBetween(
+  map: SpeechMap,
+  startMs: number,
+  endMs: number,
+) {
+  const first = Math.max(0, Math.floor(startMs / map.frameMs));
+  const last = Math.min(map.frames.length, Math.ceil(endMs / map.frameMs));
+  let count = 0;
+  for (let frame = first; frame < last; frame++)
+    if (map.frames[frame] >= map.threshold) count++;
+  return count * map.frameMs;
 }

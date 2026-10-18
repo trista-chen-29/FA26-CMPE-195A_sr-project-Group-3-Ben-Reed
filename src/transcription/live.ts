@@ -9,13 +9,15 @@
 import {
   defaultSegmenterOptions,
   findCut,
-  isSilent,
+  NoiseFloor,
+  speechRegion,
   type SegmenterOptions,
 } from '../audio/segmenter';
 import type {
   TranscriptSegment,
   TranscriptionResult,
 } from '../shared/contracts';
+import { filterCaption } from './hallucination';
 import { TranscriptionError } from './protocol';
 import type { TranscribeOptions } from './whisper-client';
 
@@ -49,18 +51,11 @@ const defaultLiveOptions: LiveOptions = {
   now: () => performance.now(),
 };
 
-// Whisper marks non-speech as "[BLANK_AUDIO]", "(music)", "*coughs*" and
-// similar; those are never part of a caption.
-export function cleanCaption(text: string): string {
-  return text
-    .replace(/\[[^\]]*\]|\([^)]*\)|\*[^*]*\*/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim()
-    .replace(/^[\s.,!?;:-]+$/, '');
-}
-
-const joinText = (result: TranscriptionResult) =>
-  cleanCaption(result.segments.map((segment) => segment.text).join(' '));
+const joinText = (result: TranscriptionResult, speechMs: number) =>
+  filterCaption(
+    result.segments.map((segment) => segment.text).join(' '),
+    speechMs,
+  );
 
 export class LiveCaptioner {
   private readonly options: LiveOptions;
@@ -81,6 +76,7 @@ export class LiveCaptioner {
   private commits: Promise<void>[] = [];
   private stopped = false;
   private cancelled = false;
+  private readonly noise: NoiseFloor;
 
   constructor(
     private readonly whisper: Transcriber,
@@ -88,6 +84,7 @@ export class LiveCaptioner {
     options: Partial<LiveOptions> = {},
   ) {
     this.options = { ...defaultLiveOptions, ...options };
+    this.noise = new NoiseFloor(this.options);
     // Room for the forced-cut limit plus a few seconds of blocks.
     this.window = new Float32Array(
       Math.ceil(
@@ -102,6 +99,7 @@ export class LiveCaptioner {
       // Only reachable if the segmenter never cuts; keep the newest audio.
       this.commit(this.length);
     }
+    this.noise.add(block);
     this.window.set(block, this.length);
     this.length += block.length;
     this.lastBlockAt = this.options.now();
@@ -138,8 +136,9 @@ export class LiveCaptioner {
     this.length -= cut;
     this.windowStart += cut;
     this.samplesAtLastPass = Math.max(0, this.samplesAtLastPass - cut);
-    // Silence costs a model run and tends to come back as invented text.
-    if (isSilent(audio, this.options)) return;
+    // Noise without speech costs a model run and comes back as invented text.
+    const region = speechRegion(audio, this.noise.value, this.options);
+    if (!region) return;
 
     const seq = this.nextSeq++;
     this.segments.set(seq, undefined);
@@ -147,15 +146,15 @@ export class LiveCaptioner {
     this.placeholders.set(seq, this.provisional);
     this.provisional = '';
     const done = this.whisper
-      .transcribe(audio)
-      .then((result) => joinText(result))
+      .transcribe(audio.slice(region.start, region.end))
+      .then((result) => joinText(result, region.speechMs))
       // A failed segment is dropped; the full pass after Stop covers it.
       .catch(() => '')
       .then((text) => {
         this.segments.set(seq, {
           seq,
-          startMs: this.ms(startSample),
-          endMs: this.ms(startSample + audio.length),
+          startMs: this.ms(startSample + region.start),
+          endMs: this.ms(startSample + region.end),
           text,
         });
         this.placeholders.delete(seq);
@@ -173,25 +172,28 @@ export class LiveCaptioner {
       (this.options.minNewAudioMs / 1000) * this.options.sampleRate
     )
       return;
-    const audio = this.window.slice(0, this.length);
-    this.samplesAtLastPass = this.length;
-    if (isSilent(audio, this.options)) {
+    const window = this.window.subarray(0, this.length);
+    const region = speechRegion(window, this.noise.value, this.options);
+    if (!region) {
+      // Not counted as a pass: speech starting in the next block should not
+      // wait for another minNewAudioMs.
       if (this.provisional) {
         this.provisional = '';
         this.emit();
       }
       return;
     }
+    this.samplesAtLastPass = this.length;
     const windowStart = this.windowStart;
     const audioEndAt = this.lastBlockAt;
     this.passInFlight = true;
     this.whisper
-      .transcribe(audio, { replaceable: true })
+      .transcribe(window.slice(region.start, region.end), { replaceable: true })
       .then((result) => {
         // A commit since the request moved the window; this text is stale.
         if (this.cancelled || this.stopped || windowStart !== this.windowStart)
           return;
-        this.provisional = joinText(result);
+        this.provisional = joinText(result, region.speechMs);
         // The newest audio in the pass arrived at audioEndAt, after waiting
         // up to one 100 ms block in the worklet.
         this.lagMs = Math.round(this.options.now() - audioEndAt + blockMs);
