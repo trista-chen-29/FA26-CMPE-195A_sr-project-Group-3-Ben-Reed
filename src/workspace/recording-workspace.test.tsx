@@ -41,7 +41,7 @@ describe('first-run recording consent', () => {
     const dialog = await screen.findByRole('dialog', {
       name: 'Before you record',
     });
-    expect((dialog as HTMLDialogElement).open).toBe(true);
+    expect(dialog.hasAttribute('data-open')).toBe(true);
     for (const text of [
       'Microphone access',
       'Stored on this device',
@@ -66,9 +66,12 @@ describe('first-run recording consent', () => {
       ).disabled,
     ).toBe(true);
 
-    // Even a synthetic click that bypasses native dialog inertness cannot begin.
+    // Even a synthetic click that bypasses modal inertness cannot begin.
     fireEvent.click(
-      screen.getByRole('button', { name: 'Start preview recording' }),
+      screen.getByRole('button', {
+        name: 'Start preview recording',
+        hidden: true,
+      }),
     );
     await waitFor(() => expect(preferences).toHaveBeenCalledTimes(2));
     expect(begin).not.toHaveBeenCalled();
@@ -85,14 +88,14 @@ describe('first-run recording consent', () => {
     const record = screen.getByRole('button', {
       name: 'Start preview recording',
     });
-    expect(screen.queryByRole('dialog')).toBeNull();
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
     expect(document.activeElement).toBe(record);
     expect(unwrap(await api.getPreferences()).consentAccepted).toBe(false);
     fireEvent.click(record);
     const dialog = await screen.findByRole('dialog');
     expect(begin).not.toHaveBeenCalled();
-    fireEvent(dialog, new Event('cancel', { cancelable: true }));
-    expect(screen.queryByRole('dialog')).toBeNull();
+    fireEvent.keyDown(within(dialog).getByRole('heading'), { key: 'Escape' });
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
     expect(document.activeElement).toBe(record);
     expect(unwrap(await api.getPreferences()).consentAccepted).toBe(false);
   });
@@ -301,7 +304,7 @@ describe('recording workspace with shared mocks', () => {
     await screen.findByText('2 tasks');
     const task = screen.getByRole('checkbox', { name: 'Read chapter 3' });
     const update = vi.spyOn(api, 'updateRecording');
-    expect((task as HTMLInputElement).disabled).toBe(true);
+    expect(task.getAttribute('aria-disabled')).toBe('true');
     fireEvent.click(task);
     expect(screen.getByText('0 of 2 complete')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'New lecture' }));
@@ -310,12 +313,10 @@ describe('recording workspace with shared mocks', () => {
     );
     await screen.findByText('0 of 2 complete');
     expect(
-      (
-        screen.getByRole('checkbox', {
-          name: 'Read chapter 3',
-        }) as HTMLInputElement
-      ).checked,
-    ).toBe(false);
+      screen
+        .getByRole('checkbox', { name: 'Read chapter 3' })
+        .getAttribute('aria-checked'),
+    ).toBe('false');
     expect(update).not.toHaveBeenCalled();
     expect(screen.getByText(/Due Oct 16/)).toBeTruthy();
     expect(sampleLecture.tasks[0].completed).toBe(false);

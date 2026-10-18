@@ -1,5 +1,16 @@
-import { useEffect, useRef, useState, type RefObject } from 'react';
+import { useEffect, useId, useRef, useState, type RefObject } from 'react';
 import { Download, HardDrive, Mic, ShieldCheck, Trash2 } from 'lucide-react';
+import { Alert } from '../components/ui/alert';
+import { Button } from '../components/ui/button';
+import { Checkbox } from '../components/ui/checkbox';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogTitle,
+} from '../components/ui/dialog';
+import { Label } from '../components/ui/label';
 
 type Props = {
   open: boolean;
@@ -9,6 +20,29 @@ type Props = {
   preview: boolean;
 };
 
+const details = [
+  {
+    icon: Mic,
+    title: 'Microphone access',
+    body: 'Catch uses your microphone only when you start a recording. Opening or accepting this dialog does not request microphone access.',
+  },
+  {
+    icon: HardDrive,
+    title: 'Stored on this device',
+    body: 'Recordings, transcripts and tasks are intended to be saved locally. Student audio and lecture content are not uploaded to a server.',
+  },
+  {
+    icon: Trash2,
+    title: 'Planned deletion control',
+    body: 'Catch will provide a History control that removes a lecture’s saved audio, transcript and tasks from this device. It is not available in this workspace yet. Copies you export must be deleted separately.',
+  },
+  {
+    icon: Download,
+    title: 'One initial model download',
+    body: 'Local transcription needs a speech model downloaded to this device before first use. Downloading the model receives model files; it does not upload your audio. A cached model can be reused offline.',
+  },
+];
+
 export function ConsentDialog({
   open,
   onDismiss,
@@ -16,30 +50,24 @@ export function ConsentDialog({
   returnFocus,
   preview,
 }: Props) {
-  const dialogRef = useRef<HTMLDialogElement>(null);
-  const initialFocus = useRef<HTMLHeadingElement>(null);
+  const checkboxId = useId();
+  const heading = useRef<HTMLHeadingElement>(null);
+  const previousFocus = useRef<Element | null>(null);
+  const wasOpen = useRef(false);
   const [checked, setChecked] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
 
+  // Capture the opener during render, before Base UI moves focus into the
+  // popup, so focus can return there instead of the body on close.
+  if (open && !wasOpen.current) previousFocus.current = document.activeElement;
+  wasOpen.current = open;
+
   useEffect(() => {
-    const dialog = dialogRef.current;
-    if (!open || !dialog) return;
-    const previousFocus = document.activeElement;
+    if (!open) return;
     setChecked(false);
     setError('');
-    dialog.showModal();
-    initialFocus.current?.focus();
-    dialog.scrollTop = 0;
-    return () => {
-      dialog.close();
-      const target =
-        previousFocus instanceof HTMLElement && previousFocus !== document.body
-          ? previousFocus
-          : returnFocus.current;
-      if (target?.isConnected) target.focus();
-    };
-  }, [open, returnFocus]);
+  }, [open]);
 
   const accept = async () => {
     if (!checked || saving) return;
@@ -55,139 +83,93 @@ export function ConsentDialog({
   };
 
   return (
-    <dialog
-      ref={dialogRef}
-      className="notebook-dialog consent-dialog"
-      aria-labelledby="consent-title"
-      aria-describedby="consent-introduction"
-      aria-modal="true"
-      onCancel={(event) => {
-        event.preventDefault();
-        if (!saving) onDismiss();
-      }}
-      onKeyDown={(event) => {
-        if (event.key !== 'Tab') return;
-        const controls = Array.from(
-          event.currentTarget.querySelectorAll<HTMLElement>(
-            'button:not(:disabled), input:not(:disabled), [tabindex="0"]',
-          ),
-        );
-        const first = controls[0];
-        const last = controls.at(-1);
-        const focused = document.activeElement;
-        // Native modal dialogs contain focus in Chromium. Explicit wrapping
-        // also covers a disabled accept button and keyboard component tests.
-        if (!first) {
-          event.preventDefault();
-          initialFocus.current?.focus();
-        } else if (
-          event.shiftKey &&
-          (focused === first || focused === initialFocus.current)
-        ) {
-          event.preventDefault();
-          last?.focus();
-        } else if (!event.shiftKey && focused === last) {
-          event.preventDefault();
-          first?.focus();
-        }
+    <Dialog
+      open={open}
+      disablePointerDismissal
+      onOpenChange={(nextOpen) => {
+        if (!nextOpen && !saving) onDismiss();
       }}
     >
-      <span className="consent-icon">
-        <ShieldCheck size={28} />
-      </span>
-      <h2 id="consent-title" ref={initialFocus} tabIndex={-1}>
-        Before you record
-      </h2>
-      <p id="consent-introduction">
-        Your lecture belongs on your device. Here is how Catch handles it. Get
-        your instructor’s permission before recording a lecture.
-      </p>
-      <ul className="consent-details">
-        <li>
-          <Mic size={19} />
-          <div>
-            <strong>Microphone access</strong>
-            <p>
-              Catch uses your microphone only when you start a recording.
-              Opening or accepting this dialog does not request microphone
-              access.
-            </p>
-          </div>
-        </li>
-        <li>
-          <HardDrive size={19} />
-          <div>
-            <strong>Stored on this device</strong>
-            <p>
-              Recordings, transcripts and tasks are intended to be saved
-              locally. Student audio and lecture content are not uploaded to a
-              server.
-            </p>
-          </div>
-        </li>
-        <li>
-          <Trash2 size={19} />
-          <div>
-            <strong>Planned deletion control</strong>
-            <p>
-              Catch will provide a History control that removes a lecture’s
-              saved audio, transcript and tasks from this device. It is not
-              available in this workspace yet. Copies you export must be deleted
-              separately.
-            </p>
-          </div>
-        </li>
-        <li>
-          <Download size={19} />
-          <div>
-            <strong>One initial model download</strong>
-            <p>
-              Local transcription needs a speech model downloaded to this device
-              before first use. Downloading the model receives model files; it
-              does not upload your audio. A cached model can be reused offline.
-            </p>
-          </div>
-        </li>
-      </ul>
-      {preview && (
-        <p className="consent-preview-note">
-          This workspace currently uses sample data. No microphone, model
-          download or real recording is started. Sample lectures stay in memory;
-          only your consent choice is saved.
-        </p>
-      )}
-      <label className="consent-checkbox">
-        <input
-          type="checkbox"
-          checked={checked}
-          disabled={saving}
-          onChange={(event) => setChecked(event.target.checked)}
-        />
-        <span>
-          I understand how Catch uses and stores recordings on this device.
-        </span>
-      </label>
-      {error && (
-        <p className="workspace-error" role="alert">
-          {error}
-        </p>
-      )}
-      <div className="consent-actions">
-        <button
-          className="secondary-button"
-          disabled={saving}
-          onClick={onDismiss}
+      <DialogContent
+        showCloseButton={false}
+        initialFocus={heading}
+        finalFocus={() => {
+          const target = previousFocus.current;
+          return target instanceof HTMLElement &&
+            target !== document.body &&
+            target.isConnected
+            ? target
+            : (returnFocus.current ?? true);
+        }}
+        className="max-h-[calc(100dvh-2rem)] gap-0 overflow-y-auto p-6 sm:max-w-[610px]"
+      >
+        <ShieldCheck className="size-7 text-sage" aria-hidden="true" />
+        <DialogTitle
+          ref={heading}
+          tabIndex={-1}
+          className="mt-3 font-serif text-2xl font-normal outline-none"
         >
-          Not now
-        </button>
-        <button
-          className="primary-button"
-          disabled={!checked || saving}
-          onClick={accept}
-        >
-          {saving ? 'Saving consent…' : 'Accept and continue'}
-        </button>
-      </div>
-    </dialog>
+          Before you record
+        </DialogTitle>
+        <DialogDescription className="mt-3 leading-relaxed">
+          Your lecture belongs on your device. Here is how Catch handles it. Get
+          your instructor’s permission before recording a lecture.
+        </DialogDescription>
+        <ul className="my-2">
+          {details.map(({ icon: Icon, title, body }) => (
+            <li key={title} className="my-4 flex gap-3.5">
+              <Icon className="size-5 shrink-0 text-sage" aria-hidden="true" />
+              <div>
+                <strong className="font-medium">{title}</strong>
+                <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
+                  {body}
+                </p>
+              </div>
+            </li>
+          ))}
+        </ul>
+        {preview && (
+          <p className="mb-4 rounded-md border border-lavender/30 bg-lavender/10 p-3 text-xs leading-relaxed">
+            This workspace currently uses sample data. No microphone, model
+            download or real recording is started. Sample lectures stay in
+            memory; only your consent choice is saved.
+          </p>
+        )}
+        <div className="flex items-start gap-3">
+          <Checkbox
+            id={checkboxId}
+            className="mt-1"
+            checked={checked}
+            disabled={saving}
+            onCheckedChange={setChecked}
+          />
+          <Label htmlFor={checkboxId} className="leading-relaxed font-normal">
+            I understand how Catch uses and stores recordings on this device.
+          </Label>
+        </div>
+        {error && (
+          <Alert variant="destructive" className="mt-4">
+            {error}
+          </Alert>
+        )}
+        <DialogFooter className="-mx-6 mt-6 -mb-6 p-6">
+          <Button
+            variant="outline"
+            className="h-10 px-3"
+            disabled={saving}
+            onClick={onDismiss}
+          >
+            Not now
+          </Button>
+          <Button
+            className="h-10 px-4 sm:flex-1"
+            disabled={!checked || saving}
+            onClick={accept}
+          >
+            {saving ? 'Saving consent…' : 'Accept and continue'}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
   );
 }

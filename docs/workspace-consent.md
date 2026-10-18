@@ -44,6 +44,16 @@ starting afterward reopens the notice. Unreadable preferences or failed saves
 block recording. Dismissal is blocked while a save is pending. Stored consent is
 rechecked when starting, including external changes to preview storage.
 
+## Styling and components
+
+The workspace and consent notice use Tailwind utilities and theme tokens from
+`src/styles/global.css`; there is no feature stylesheet. Controls come from
+`src/components/ui/` (shadcn on Base UI): `Dialog`, `Button`, `Input`,
+`Label`, `Checkbox`, `Badge` and `Alert`. Base UI's modal dialog provides focus
+trapping, Escape handling and focus return. Checkbox labels sit beside the
+control with `htmlFor`; wrapping a Base UI checkbox in its label toggles it
+twice per click.
+
 ## Review
 
 1. Open Catch, read the notice, and try Tab, Shift+Tab and Escape.
@@ -80,5 +90,22 @@ Verified on October 16, 2026:
 - The macOS arm64 package builds; Electron keyboard behavior was also checked.
 - Full `npm run lint` passes.
 
-Windows/Linux and screen-reader checks remain unverified. No real microphone,
+Re-verified on October 18, 2026, after porting to Tailwind and shadcn, on Linux:
+
+- **46 tests passed**, with TypeScript, oxlint and formatting checks clean.
+  Synthetic Tab events cannot drive Base UI's focus guards, so the Tab
+  containment test became an Escape/focus-return test and containment is
+  checked manually. The test for blocked dismissal during a save was confirmed
+  to fail when the guard is removed.
+- In `npm start`, real key events confirmed focus entering the heading,
+  Tab/Shift+Tab wrapping inside the notice (skipping the disabled accept
+  button), Escape dismissing without consent, and focus returning to the record
+  button. Accept, preview start/stop/finish and history selection worked.
+- At 720×600 the notice scrolls internally with no horizontal overflow;
+  1360×900 was also checked.
+- Known issue: shadcn components include `dark:` styles keyed to the OS colour
+  scheme, but the theme defines no dark tokens, so inputs look greyer when the
+  OS is in dark mode. This affects the whole app and is left for a follow-up.
+
+Windows, macOS (since the port) and screen-reader checks remain unverified. No real microphone,
 model, database or long recording was tested; those implementations are outside #2.
