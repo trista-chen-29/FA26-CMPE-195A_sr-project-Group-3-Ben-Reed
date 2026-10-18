@@ -131,8 +131,8 @@ export function ConsentDialog({
         {preview && (
           <p className="mb-4 rounded-md border border-lavender/30 bg-lavender/10 p-3 text-xs leading-relaxed">
             In this workspace, recordings stay in memory and are discarded when
-            you reload. Transcripts and tasks are sample data, and no model is
-            downloaded. Only your consent choice is saved.
+            you reload. They are transcribed on this device; tasks are not
+            extracted yet. Only your consent choice is saved.
           </p>
         )}
         <div className="flex items-start gap-3">

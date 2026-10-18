@@ -21,7 +21,9 @@ import {
   type MicrophoneCapture,
   type StartMicrophoneOptions,
 } from '../audio/microphone';
-import { fail, ok } from '../shared/contracts';
+import { decodeForWhisper } from '../audio/decode';
+import { fail, ok, type TranscriptionResult } from '../shared/contracts';
+import { TranscriptionError } from '../transcription/protocol';
 import { createMockApi } from '../shared/mock-api';
 import { sampleLecture } from './fixtures';
 import { createPreviewApi, unwrap } from './preview-api';
@@ -34,6 +36,43 @@ vi.mock('../audio/microphone', async (importOriginal) => ({
   startMicrophone: vi.fn(),
 }));
 const microphoneStart = vi.mocked(startMicrophone);
+
+// No model download or worker in tests either.
+const decodedSamples = new Float32Array(16_000);
+vi.mock('../audio/decode', () => ({
+  decodeForWhisper: vi.fn(),
+}));
+const whisper = vi.hoisted(() => ({
+  transcribe: vi.fn(),
+  onProgress: vi.fn(),
+  listeners: new Set<(progress: { loaded: number; total: number }) => void>(),
+}));
+vi.mock('../transcription/whisper-client', () => ({
+  getWhisperClient: () => whisper,
+}));
+const whisperResult = (
+  text: string,
+  backend: 'webgpu' | 'wasm' = 'webgpu',
+): TranscriptionResult => ({
+  model: 'onnx-community/whisper-base.en',
+  backend,
+  segments: text ? [{ seq: 0, startMs: 0, endMs: 1000, text }] : [],
+});
+function deferTranscription() {
+  let resolve!: (result: TranscriptionResult) => void;
+  let reject!: (error: unknown) => void;
+  whisper.transcribe.mockImplementationOnce(
+    () =>
+      new Promise((res, rej) => {
+        resolve = res;
+        reject = rej;
+      }),
+  );
+  return {
+    resolve: (result: TranscriptionResult) => resolve(result),
+    reject: (error: unknown) => reject(error),
+  };
+}
 let lastCapture: MicrophoneCapture & {
   options: StartMicrophoneOptions;
   stop: Mock<MicrophoneCapture['stop']>;
@@ -42,6 +81,15 @@ let lastCapture: MicrophoneCapture & {
 
 beforeEach(() => {
   localStorage.clear();
+  vi.mocked(decodeForWhisper).mockReset().mockResolvedValue(decodedSamples);
+  whisper.transcribe
+    .mockReset()
+    .mockResolvedValue(whisperResult('Hello class.'));
+  whisper.listeners.clear();
+  whisper.onProgress.mockReset().mockImplementation((listener) => {
+    whisper.listeners.add(listener);
+    return () => whisper.listeners.delete(listener);
+  });
   microphoneStart.mockReset();
   microphoneStart.mockImplementation(async (options = {}) => {
     lastCapture = {
@@ -287,32 +335,26 @@ describe('recording workspace with shared mocks', () => {
         screen.getByRole('button', { name: 'Stop recording' }),
       ),
     );
+    const transcription = deferTranscription();
     fireEvent.click(screen.getByRole('button', { name: 'Stop recording' }));
-    await screen.findByText('Processing sample lecture…');
-    await waitFor(() =>
-      expect(document.activeElement).toBe(
-        screen.getByRole('button', { name: 'Finish sample processing' }),
-      ),
-    );
+    await screen.findByText('Transcribing on this device…');
     expect(
       screen
         .getByRole('button', { name: /Practice lecture/ })
         .getAttribute('disabled'),
     ).not.toBeNull();
     expect(screen.getByText('Preparing your transcript')).toBeTruthy();
-    fireEvent.click(
-      screen.getByRole('button', { name: 'Finish sample processing' }),
-    );
-    await screen.findByText('2 tasks');
+    expect(decodeForWhisper).toHaveBeenCalledWith(expect.any(Blob));
+    expect(whisper.transcribe).toHaveBeenCalledWith(decodedSamples);
+    await act(async () => transcription.resolve(whisperResult('Hello class.')));
+    await screen.findByText('Hello class.');
     await waitFor(() =>
       expect(document.activeElement).toBe(
         screen.getByRole('button', { name: 'New lecture' }),
       ),
     );
-    expect(screen.getByText(/An algorithm is a sequence/)).toBeTruthy();
-    expect(
-      screen.getByRole('checkbox', { name: 'Read chapter 3' }),
-    ).toBeTruthy();
+    expect(screen.getByText('Transcribed on this device · GPU')).toBeTruthy();
+    expect(screen.getByText('0 tasks')).toBeTruthy();
     expect(
       screen.getByRole('button', { name: /Practice lecture.*Ready/ }),
     ).toBeTruthy();
@@ -332,7 +374,7 @@ describe('recording workspace with shared mocks', () => {
       ).value,
     ).toBe('Untitled lecture');
     fireEvent.click(screen.getByRole('button', { name: /Practice lecture/ }));
-    await screen.findByText('2 tasks');
+    await screen.findByText('Hello class.');
   });
 
   it('displays shared sample transcript and read-only tasks without writing recordings', async () => {
@@ -410,10 +452,7 @@ describe('recording workspace with shared mocks', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Start recording' }));
     await screen.findByRole('button', { name: 'Stop recording' });
     fireEvent.click(screen.getByRole('button', { name: 'Stop recording' }));
-    fireEvent.click(
-      await screen.findByRole('button', { name: 'Finish sample processing' }),
-    );
-    await screen.findByText('2 tasks');
+    await screen.findByText('Hello class.');
     expect(screen.queryByRole('button', { name: /Delete lecture/ })).toBeNull();
     for (const call of calls) expect(call).not.toHaveBeenCalled();
     expect(access).toHaveBeenCalledOnce();
@@ -433,10 +472,8 @@ describe('recording workspace with shared mocks', () => {
         }) as HTMLButtonElement
       ).disabled,
     ).toBe(true);
-    expect(
-      screen.queryByRole('button', { name: 'Finish sample processing' }),
-    ).toBeNull();
     expect(begin).not.toHaveBeenCalled();
+    expect(whisper.transcribe).not.toHaveBeenCalled();
   });
 
   it('lets users leave a real processing recording without mutating it', async () => {
@@ -588,12 +625,13 @@ describe('microphone capture', () => {
     await renderReady();
     startRecording();
     await screen.findByText('Recording — microphone in use');
+    deferTranscription();
     act(() => lastCapture.options.onDeviceLost?.());
     expect((await screen.findByRole('alert')).textContent).toContain(
       'microphone was disconnected',
     );
     expect(lastCapture.stop).toHaveBeenCalledOnce();
-    expect(screen.getByText('Processing sample lecture…')).toBeTruthy();
+    expect(screen.getByText('Transcribing on this device…')).toBeTruthy();
     expect(
       screen.getByLabelText('Play recording of Untitled lecture'),
     ).toBeTruthy();
@@ -631,10 +669,109 @@ describe('microphone capture', () => {
     fireEvent.click(
       await screen.findByRole('button', { name: 'Stop recording' }),
     );
-    await screen.findByText('Processing sample lecture…');
+    await screen.findByText('Hello class.');
     const url = create.mock.results[0]?.value;
     expect(url).toBeTruthy();
     unmount();
     expect(revoke).toHaveBeenCalledWith(url);
+  });
+});
+
+describe('local transcription', () => {
+  async function recordAndStop() {
+    const api = createMockApi();
+    await api.setPreferences({ consentAccepted: true });
+    const result = render(<RecordingWorkspace api={api} preview />);
+    await screen.findByText('Recording consent accepted');
+    fireEvent.click(screen.getByRole('button', { name: 'Start recording' }));
+    fireEvent.click(
+      await screen.findByRole('button', { name: 'Stop recording' }),
+    );
+    return result;
+  }
+
+  it('shows model download progress without announcing every update', async () => {
+    const transcription = deferTranscription();
+    await recordAndStop();
+    await screen.findByText('Transcribing on this device…');
+    act(() => {
+      for (const listener of whisper.listeners)
+        listener({ loaded: 42, total: 100 });
+    });
+    expect(
+      screen.getByText(
+        'Downloading speech model (one-time, model files only)…',
+      ),
+    ).toBeTruthy();
+    const bar = screen.getByRole('progressbar', {
+      name: 'Speech model download',
+    });
+    expect(bar.getAttribute('aria-valuenow')).toBe('42');
+    expect(bar.closest('[aria-live]')).toBeNull();
+    act(() => {
+      for (const listener of whisper.listeners)
+        listener({ loaded: 100, total: 100 });
+    });
+    expect(screen.getByText('Transcribing on this device…')).toBeTruthy();
+    await act(async () =>
+      transcription.resolve(whisperResult('Done.', 'wasm')),
+    );
+    await screen.findByText('Done.');
+    expect(screen.getByText('Transcribed on this device · CPU')).toBeTruthy();
+    expect(whisper.listeners.size).toBe(0);
+  });
+
+  it('keeps the clip after a failure and retries from it', async () => {
+    whisper.transcribe.mockRejectedValueOnce(
+      new TranscriptionError('download-failed'),
+    );
+    await recordAndStop();
+    expect((await screen.findByRole('alert')).textContent).toContain(
+      'speech model could not be downloaded',
+    );
+    expect(
+      screen.getByRole('button', { name: /Untitled lecture.*Needs attention/ }),
+    ).toBeTruthy();
+    expect(
+      screen.getByLabelText('Play recording of Untitled lecture'),
+    ).toBeTruthy();
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Retry transcription' }),
+    );
+    await screen.findByText('Hello class.');
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(whisper.transcribe).toHaveBeenCalledTimes(2);
+    expect(decodeForWhisper).toHaveBeenCalledTimes(2);
+  });
+
+  it('reports unreadable audio as a failed transcription', async () => {
+    vi.mocked(decodeForWhisper).mockRejectedValueOnce(
+      new TranscriptionError('invalid-audio'),
+    );
+    await recordAndStop();
+    expect((await screen.findByRole('alert')).textContent).toContain(
+      'could not be read as audio',
+    );
+    expect(whisper.transcribe).not.toHaveBeenCalled();
+  });
+
+  it('says when no speech was recognized', async () => {
+    whisper.transcribe.mockResolvedValueOnce(whisperResult(''));
+    await recordAndStop();
+    await screen.findByText('No speech detected');
+    expect(
+      screen.getByRole('button', { name: /Untitled lecture.*Ready/ }),
+    ).toBeTruthy();
+  });
+
+  it('ignores a transcription that finishes after unmount', async () => {
+    const transcription = deferTranscription();
+    const { unmount } = await recordAndStop();
+    await screen.findByText('Transcribing on this device…');
+    const error = vi.spyOn(console, 'error');
+    unmount();
+    await act(async () => transcription.resolve(whisperResult('Late.')));
+    expect(error).not.toHaveBeenCalled();
+    expect(whisper.listeners.size).toBe(0);
   });
 });

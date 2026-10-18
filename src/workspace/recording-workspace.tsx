@@ -9,6 +9,7 @@ import {
   LoaderCircle,
   Mic,
   Plus,
+  RotateCcw,
   ShieldCheck,
   Square,
   X,
@@ -24,8 +25,15 @@ import {
   startMicrophone,
   type MicrophoneCapture,
 } from '../audio/microphone';
+import { decodeForWhisper } from '../audio/decode';
 import type { CatchApi } from '../shared/api';
 import type { Recording, RecordingSummary } from '../shared/contracts';
+import {
+  TranscriptionError,
+  type Backend,
+  type LoadProgress,
+} from '../transcription/protocol';
+import { getWhisperClient } from '../transcription/whisper-client';
 import { ConsentDialog } from './consent-dialog';
 import { sampleLecture } from './fixtures';
 import { getWorkspaceApi, unwrap } from './preview-api';
@@ -66,7 +74,14 @@ export function RecordingWorkspace({ api, preview }: Props) {
   const [level, setLevel] = useState(0);
   // Playable clips for this session's recordings, keyed by recording id.
   // In memory only until #3 persists audio; revoked on unmount.
-  const [clips, setClips] = useState<Record<string, string>>({});
+  const [clips, setClips] = useState<
+    Record<string, { url: string; blob: Blob }>
+  >({});
+  const [transcribing, setTranscribing] = useState<{
+    recordingId: string;
+    download: LoadProgress | null;
+  } | null>(null);
+  const [backends, setBackends] = useState<Record<string, Backend>>({});
   const clipUrls = useRef<string[]>([]);
   const deviceLost = useRef<() => void>(() => {});
   const mounted = useRef(false);
@@ -81,7 +96,6 @@ export function RecordingWorkspace({ api, preview }: Props) {
   const [error, setError] = useState('');
   const recordButton = useRef<HTMLButtonElement>(null);
   const stopButton = useRef<HTMLButtonElement>(null);
-  const finishButton = useRef<HTMLButtonElement>(null);
   const newLectureButton = useRef<HTMLButtonElement>(null);
   const previousMode = useRef('idle');
   const mode = capture
@@ -90,6 +104,19 @@ export function RecordingWorkspace({ api, preview }: Props) {
       ? 'processing'
       : 'idle';
   const duration = capture ? elapsed : (selected?.durationMs ?? 0);
+  const job =
+    transcribing && transcribing.recordingId === selected?.id
+      ? transcribing
+      : null;
+  const download =
+    job?.download &&
+    job.download.total > 0 &&
+    job.download.loaded < job.download.total
+      ? job.download
+      : null;
+  const downloadPercent = download
+    ? Math.floor((download.loaded / download.total) * 100)
+    : 0;
 
   useEffect(() => {
     let alive = true;
@@ -147,7 +174,7 @@ export function RecordingWorkspace({ api, preview }: Props) {
       mode === 'recording'
         ? stopButton.current
         : mode === 'processing'
-          ? (finishButton.current ?? newLectureButton.current)
+          ? newLectureButton.current
           : selected
             ? newLectureButton.current
             : recordButton.current;
@@ -213,7 +240,7 @@ export function RecordingWorkspace({ api, preview }: Props) {
       const clip = await current.microphone.stop();
       captureRef.current = null;
       if (!mounted.current) return;
-      // Audio stays in memory; persistence and transcription come later.
+      // Audio stays in memory until #3 persists it.
       const recording: Recording = {
         ...sampleLecture,
         id: crypto.randomUUID(),
@@ -227,13 +254,17 @@ export function RecordingWorkspace({ api, preview }: Props) {
       };
       const url = URL.createObjectURL(clip.blob);
       clipUrls.current.push(url);
-      setClips((previous) => ({ ...previous, [recording.id]: url }));
+      setClips((previous) => ({
+        ...previous,
+        [recording.id]: { url, blob: clip.blob },
+      }));
       previewRecordings.current.set(recording.id, recording);
       setHistory((previous) => [recording, ...previous]);
       setCapture(null);
       setLevel(0);
       setSelected(recording);
       if (afterStop) setError(afterStop);
+      void transcribe(recording, clip.blob);
     });
   deviceLost.current = () =>
     void stop(new MicrophoneError('device-lost').message);
@@ -246,19 +277,63 @@ export function RecordingWorkspace({ api, preview }: Props) {
     setLevel(0);
   };
 
-  const completeSample = () => {
-    if (!selected || !isPreview || mode !== 'processing') return;
-    const recording: Recording = {
-      ...selected,
-      status: 'ready',
-      transcript: sampleLecture.transcript,
-      tasks: sampleLecture.tasks,
-    };
+  const replaceRecording = (recording: Recording) => {
     previewRecordings.current.set(recording.id, recording);
     setHistory((previous) =>
       previous.map((item) => (item.id === recording.id ? recording : item)),
     );
-    setSelected(recording);
+    setSelected((previous) =>
+      previous?.id === recording.id ? recording : previous,
+    );
+  };
+
+  // Runs in the background after Stop; the recording shows as processing
+  // until the worker answers. Tasks are not extracted yet (#8).
+  const transcribe = async (recording: Recording, blob: Blob) => {
+    const whisper = getWhisperClient();
+    setTranscribing({ recordingId: recording.id, download: null });
+    const unsubscribe = whisper.onProgress((download) =>
+      setTranscribing((current) =>
+        current?.recordingId === recording.id
+          ? { ...current, download }
+          : current,
+      ),
+    );
+    let next: Recording;
+    try {
+      const result = await whisper.transcribe(await decodeForWhisper(blob));
+      next = {
+        ...recording,
+        status: 'ready',
+        transcript: result.segments.map((segment) => segment.text).join(' '),
+      };
+      setBackends((previous) => ({
+        ...previous,
+        [recording.id]: result.backend,
+      }));
+    } catch (caught) {
+      next = { ...recording, status: 'failed' };
+      if (mounted.current)
+        setError(
+          caught instanceof TranscriptionError
+            ? caught.message
+            : 'Transcription failed. Please retry.',
+        );
+    } finally {
+      unsubscribe();
+    }
+    if (!mounted.current) return;
+    setTranscribing(null);
+    replaceRecording(next);
+  };
+
+  const retryTranscription = () => {
+    const clip = selected && clips[selected.id];
+    if (!selected || !clip || selected.status !== 'failed') return;
+    const recording: Recording = { ...selected, status: 'processing' };
+    setError('');
+    replaceRecording(recording);
+    void transcribe(recording, clip.blob);
   };
 
   const selectRecording = (id: string) =>
@@ -296,8 +371,8 @@ export function RecordingWorkspace({ api, preview }: Props) {
       {isPreview && (
         <p className="mb-6 text-xs leading-relaxed text-muted-foreground">
           Recordings use your microphone and stay in memory until you reload.
-          Transcripts and tasks are still sample data, and no model is
-          downloaded.
+          They are transcribed on this device after a one-time speech model
+          download. Tasks are not extracted yet.
         </p>
       )}
       {error && (
@@ -340,9 +415,11 @@ export function RecordingWorkspace({ api, preview }: Props) {
                 : mode === 'recording'
                   ? 'Recording — microphone in use'
                   : mode === 'processing'
-                    ? isPreview
-                      ? 'Processing sample lecture…'
-                      : 'Processing lecture…'
+                    ? !job
+                      ? 'Processing lecture…'
+                      : download
+                        ? 'Downloading speech model (one-time, model files only)…'
+                        : 'Transcribing on this device…'
                     : 'Idle — ready for a new lecture'}
             </div>
           </div>
@@ -416,15 +493,27 @@ export function RecordingWorkspace({ api, preview }: Props) {
                   className="size-5 animate-spin text-lavender [animation-duration:1.5s] motion-reduce:animate-none"
                   aria-hidden="true"
                 />
-                {isPreview ? (
-                  <Button
-                    ref={finishButton}
-                    className="h-10 px-3.5"
-                    disabled={busy}
-                    onClick={completeSample}
-                  >
-                    Finish sample processing
-                  </Button>
+                {job ? (
+                  download && (
+                    // Not a live region: per-chunk updates would flood
+                    // screen readers. The status line announces the phase.
+                    <div
+                      role="progressbar"
+                      aria-label="Speech model download"
+                      aria-valuemin={0}
+                      aria-valuemax={100}
+                      aria-valuenow={downloadPercent}
+                      className="flex items-center gap-2 text-xs text-muted-foreground tabular-nums"
+                    >
+                      <div className="h-1.5 w-24 overflow-hidden rounded-full bg-lavender/20">
+                        <div
+                          className="h-full rounded-full bg-lavender"
+                          style={{ width: `${downloadPercent}%` }}
+                        />
+                      </div>
+                      {downloadPercent}%
+                    </div>
+                  )
                 ) : (
                   <>
                     <p className="text-sm text-muted-foreground">
@@ -457,6 +546,17 @@ export function RecordingWorkspace({ api, preview }: Props) {
                     New lecture
                   </Button>
                 )}
+                {selected?.status === 'failed' && clips[selected.id] && (
+                  <Button
+                    variant="outline"
+                    className="h-10 px-3"
+                    disabled={busy}
+                    onClick={retryTranscription}
+                  >
+                    <RotateCcw />
+                    Retry transcription
+                  </Button>
+                )}
                 <Button
                   ref={recordButton}
                   className="h-10 px-3.5"
@@ -479,7 +579,7 @@ export function RecordingWorkspace({ api, preview }: Props) {
         {selected && clips[selected.id] && (
           <audio
             controls
-            src={clips[selected.id]}
+            src={clips[selected.id].url}
             aria-label={`Play recording of ${selected.title}`}
             className="mb-4 h-10 w-full"
           />
@@ -514,13 +614,26 @@ export function RecordingWorkspace({ api, preview }: Props) {
               <FileText className="size-4.5" aria-hidden="true" />
               Transcript
             </h2>
-            {selected?.transcript && isPreview && (
+            {selected?.transcript && (
               <span className="text-[11px] text-muted-foreground">
-                Sample transcript
+                {backends[selected.id]
+                  ? `Transcribed on this device · ${backends[selected.id] === 'webgpu' ? 'GPU' : 'CPU'}`
+                  : isPreview
+                    ? 'Sample transcript'
+                    : null}
               </span>
             )}
           </div>
-          {selected?.transcript ? (
+          {selected?.status === 'ready' && !selected.transcript ? (
+            <div className={emptyState}>
+              <FileText className="size-8" strokeWidth={1.3} />
+              <h3 className="font-serif text-xl">No speech detected</h3>
+              <p className="text-sm leading-relaxed">
+                The recording was transcribed, but no words were recognized.
+                Check the microphone level next time.
+              </p>
+            </div>
+          ) : selected?.transcript ? (
             <div className="space-y-5 text-sm leading-8 wrap-anywhere">
               {selected.transcript.split('\n\n').map((paragraph, index) => (
                 <p key={index}>{paragraph}</p>
@@ -538,9 +651,7 @@ export function RecordingWorkspace({ api, preview }: Props) {
               </h3>
               <p className="text-sm leading-relaxed">
                 {mode === 'processing'
-                  ? isPreview
-                    ? 'Finish sample processing to explore the transcript and tasks.'
-                    : 'Your transcript will appear after local processing.'
+                  ? 'Your transcript will appear after local processing.'
                   : mode === 'recording'
                     ? 'Stop the recording to see the processing state.'
                     : 'Start a recording or choose a sample from History.'}

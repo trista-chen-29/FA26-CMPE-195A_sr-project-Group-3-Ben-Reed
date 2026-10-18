@@ -15,11 +15,12 @@ only #90 closes issue #2 after the full feature reaches `main`.
 This feature changes no shared contracts, dependencies, CI, Electron security,
 main-process or preload code.
 
-Start records from the real microphone (see "Microphone capture" below), but
-the preview never calls recording persistence, task updates, deletion,
-inference or model downloads. Captured clips stay in memory as object URLs.
-Transcript, task and history content is synthetic and read-only. Recordings
-and clips reset when leaving the workspace or reloading. The only preference
+Start records from the real microphone (see "Microphone capture" below), and
+Stop transcribes the clip locally (see [transcription.md](transcription.md)).
+The preview never calls recording persistence, task updates or deletion.
+Captured clips stay in memory as object URLs. The sample lecture's transcript
+and tasks are synthetic and read-only. Recordings and clips reset when leaving
+the workspace or reloading. The only preference
 saved by this feature is consent, under `catch-workspace-consent-v1` in the
 preview. With a real `window.api`, preferences and history use the shared API;
 synthetic recording controls are disabled.

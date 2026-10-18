@@ -23,6 +23,15 @@ const rendererFile = path.join(
 const rendererEntryUrl =
   MAIN_WINDOW_VITE_DEV_SERVER_URL ?? pathToFileURL(rendererFile).toString();
 
+// Chromium enables WebGPU on Linux only for a few Intel and NVIDIA setups.
+// Without these, Whisper gets no adapter (or the CPU-bound SwiftShader
+// fallback, which the worker rejects) and runs on the far slower WASM path.
+// macOS and Windows enable WebGPU by default.
+if (process.platform === 'linux') {
+  app.commandLine.appendSwitch('enable-unsafe-webgpu');
+  app.commandLine.appendSwitch('enable-features', 'Vulkan');
+}
+
 const createWindow = () => {
   // Create the browser window.
   const mainWindow = new BrowserWindow({
