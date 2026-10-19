@@ -1,10 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { fail, ok } from '../shared/contracts';
+import { defaultTranscriptionModelId } from '../transcription/model-catalog';
 import { sampleLecture } from './fixtures';
 import {
   consentStorageKey,
   createPreviewApi,
   liveTranscriptStorageKey,
+  transcriptionModelStorageKey,
   unwrap,
 } from './preview-api';
 
@@ -35,6 +37,34 @@ describe('workspace preview API', () => {
     const next = createPreviewApi();
     expect(unwrap(await next.getPreferences()).consentAccepted).toBe(true);
     expect(localStorage.length).toBe(1);
+  });
+
+  it('persists an allowlisted transcription model across preview APIs', async () => {
+    const first = createPreviewApi();
+    expect(unwrap(await first.getPreferences()).transcriptionModel).toBe(
+      defaultTranscriptionModelId,
+    );
+
+    unwrap(
+      await first.setPreferences({
+        transcriptionModel: 'onnx-community/whisper-tiny.en',
+      }),
+    );
+    expect(localStorage.getItem(transcriptionModelStorageKey)).toBe(
+      'onnx-community/whisper-tiny.en',
+    );
+
+    const next = createPreviewApi();
+    expect(unwrap(await next.getPreferences()).transcriptionModel).toBe(
+      'onnx-community/whisper-tiny.en',
+    );
+  });
+
+  it('falls back to the default when preview storage has an unknown model', async () => {
+    localStorage.setItem(transcriptionModelStorageKey, 'someone/unknown-model');
+    expect(
+      unwrap(await createPreviewApi().getPreferences()).transcriptionModel,
+    ).toBe(defaultTranscriptionModelId);
   });
 
   it('defaults live captions on and remembers turning them off', async () => {
@@ -69,7 +99,35 @@ describe('workspace preview API', () => {
       ),
     );
     expect(await api.getPreferences()).toEqual(
-      ok({ consentAccepted: false, liveTranscript: true }),
+      ok({
+        consentAccepted: false,
+        liveTranscript: true,
+        transcriptionModel: defaultTranscriptionModelId,
+      }),
+    );
+  });
+
+  it('reports model preference write failures without changing selection', async () => {
+    const api = createPreviewApi();
+    vi.stubGlobal('localStorage', {
+      getItem: localStorage.getItem.bind(localStorage),
+      setItem: () => {
+        throw new Error('Unavailable');
+      },
+    });
+
+    expect(
+      await api.setPreferences({
+        transcriptionModel: 'onnx-community/whisper-tiny.en',
+      }),
+    ).toEqual(
+      fail(
+        'STORAGE_FAILED',
+        'Transcription model could not be saved. Please retry.',
+      ),
+    );
+    expect(unwrap(await api.getPreferences()).transcriptionModel).toBe(
+      defaultTranscriptionModelId,
     );
   });
 

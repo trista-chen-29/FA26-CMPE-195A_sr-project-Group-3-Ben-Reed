@@ -1,6 +1,13 @@
-import { fireEvent, render, screen, within } from '@testing-library/react';
+import {
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import App from './app';
+import { transcriptionModelStorageKey } from './workspace/preview-api';
 
 beforeEach(() => localStorage.clear());
 afterEach(() => vi.restoreAllMocks());
@@ -110,7 +117,52 @@ it('preserves notebook settings across a reload', async () => {
     target: { value: 'Test workspace' },
   });
   fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
   unmount();
   await openNotebook();
   expect(screen.getByText("Test workspace's workspace")).toBeTruthy();
+});
+
+it('offers only allowlisted models and persists the selection', async () => {
+  const { unmount } = await openNotebook();
+  fireEvent.click(screen.getByRole('button', { name: 'Settings' }));
+  const dialog = await screen.findByRole('dialog', { name: 'Settings' });
+  const modelSelect = within(dialog).getByRole('combobox', {
+    name: 'Transcription model',
+  });
+  await waitFor(() =>
+    expect(modelSelect.textContent).toContain('Whisper Base English'),
+  );
+
+  fireEvent.click(modelSelect);
+  const options = await screen.findAllByRole('option');
+  expect(options.map((option) => option.textContent)).toEqual([
+    'Whisper Base English',
+    'Whisper Tiny English',
+  ]);
+  const tinyOption = screen.getByRole('option', {
+    name: 'Whisper Tiny English',
+  });
+  fireEvent.pointerDown(tinyOption, { pointerType: 'mouse' });
+  fireEvent.click(tinyOption);
+  expect(
+    within(dialog).getByText('onnx-community/whisper-tiny.en'),
+  ).toBeTruthy();
+  fireEvent.click(within(dialog).getByRole('button', { name: 'Save changes' }));
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  expect(localStorage.getItem(transcriptionModelStorageKey)).toBe(
+    'onnx-community/whisper-tiny.en',
+  );
+
+  unmount();
+  await openNotebook();
+  fireEvent.click(screen.getByRole('button', { name: 'Settings' }));
+  const reopened = await screen.findByRole('dialog', { name: 'Settings' });
+  await waitFor(() =>
+    expect(
+      within(reopened).getByRole('combobox', {
+        name: 'Transcription model',
+      }).textContent,
+    ).toContain('Whisper Tiny English'),
+  );
 });

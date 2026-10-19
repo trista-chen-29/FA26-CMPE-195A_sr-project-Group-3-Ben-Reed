@@ -7,10 +7,15 @@ import {
   type Result,
 } from '../shared/contracts';
 import { createMockApi } from '../shared/mock-api';
+import {
+  TranscriptionModelId,
+  defaultTranscriptionModelId,
+} from '../transcription/model-catalog';
 import { sampleLecture } from './fixtures';
 
 export const consentStorageKey = 'catch-workspace-consent-v1';
 export const liveTranscriptStorageKey = 'catch-workspace-live-transcript-v1';
+export const transcriptionModelStorageKey = 'catch-transcription-model-v1';
 
 export function unwrap<T>(result: Result<T>): T {
   if (!result.ok) throw new Error(result.error.message);
@@ -51,6 +56,10 @@ export function createPreviewApi(): CatchApi {
             localStorage.getItem(consentStorageKey) === 'accepted',
           liveTranscript:
             live === null ? preferences.liveTranscript : live === 'on',
+          transcriptionModel:
+            TranscriptionModelId.safeParse(
+              localStorage.getItem(transcriptionModelStorageKey),
+            ).data ?? defaultTranscriptionModelId,
         });
       } catch {
         return fail('STORAGE_FAILED', 'Recording consent could not be loaded.');
@@ -59,11 +68,11 @@ export function createPreviewApi(): CatchApi {
     async setPreferences(patch) {
       const result = parse(PreferencesPatch, patch);
       if (!result.ok) return result;
-      if (patch.consentAccepted !== undefined) {
+      if (result.value.consentAccepted !== undefined) {
         try {
           localStorage.setItem(
             consentStorageKey,
-            patch.consentAccepted ? 'accepted' : 'declined',
+            result.value.consentAccepted ? 'accepted' : 'declined',
           );
         } catch {
           return fail(
@@ -72,11 +81,11 @@ export function createPreviewApi(): CatchApi {
           );
         }
       }
-      if (patch.liveTranscript !== undefined) {
+      if (result.value.liveTranscript !== undefined) {
         try {
           localStorage.setItem(
             liveTranscriptStorageKey,
-            patch.liveTranscript ? 'on' : 'off',
+            result.value.liveTranscript ? 'on' : 'off',
           );
         } catch {
           return fail(
@@ -85,7 +94,20 @@ export function createPreviewApi(): CatchApi {
           );
         }
       }
-      return mock.setPreferences(patch);
+      if (result.value.transcriptionModel !== undefined) {
+        try {
+          localStorage.setItem(
+            transcriptionModelStorageKey,
+            result.value.transcriptionModel,
+          );
+        } catch {
+          return fail(
+            'STORAGE_FAILED',
+            'Transcription model could not be saved. Please retry.',
+          );
+        }
+      }
+      return mock.setPreferences(result.value);
     },
   };
 }

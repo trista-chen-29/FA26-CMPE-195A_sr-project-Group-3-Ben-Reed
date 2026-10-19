@@ -440,7 +440,11 @@ describe('first-run recording consent', () => {
   it('does not close the dialog when the API fails to confirm acceptance', async () => {
     const api = createMockApi();
     vi.spyOn(api, 'setPreferences').mockResolvedValue(
-      ok({ consentAccepted: false, liveTranscript: false }),
+      ok({
+        consentAccepted: false,
+        liveTranscript: false,
+        transcriptionModel: 'onnx-community/whisper-base.en',
+      }),
     );
     render(<RecordingWorkspace api={api} preview />);
     await screen.findByRole('dialog');

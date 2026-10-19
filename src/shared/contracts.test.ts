@@ -74,6 +74,17 @@ describe('contracts', () => {
     ).toBe(false);
   });
 
+  it('accepts only allowlisted transcription model preferences', () => {
+    expect(
+      valid(PreferencesPatch)({
+        transcriptionModel: 'onnx-community/whisper-tiny.en',
+      }),
+    ).toBe(true);
+    expect(
+      valid(PreferencesPatch)({ transcriptionModel: 'someone/unknown-model' }),
+    ).toBe(false);
+  });
+
   it('keeps lecture content out of diagnostics and error messages', () => {
     const sentence = 'the midterm covers chapters one through four';
     expect(

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useId, useState } from 'react';
 import {
   ArrowDownToLine,
   ArrowLeft,
@@ -38,6 +38,13 @@ import {
 } from './components/ui/select';
 import { Textarea } from './components/ui/textarea';
 import { cn } from './lib/utils';
+import {
+  TranscriptionModelId,
+  defaultTranscriptionModelId,
+  getTranscriptionModel,
+  transcriptionModels,
+} from './transcription/model-catalog';
+import { getWorkspaceApi } from './workspace/preview-api';
 import { RecordingWorkspace } from './workspace/recording-workspace';
 
 type Course = 'All courses' | 'Computer science' | 'Design studies' | 'General';
@@ -152,6 +159,8 @@ const colorFor = (course: Exclude<Course, 'All courses'>): Color =>
       : 'lavender';
 
 export default function App() {
+  const transcriptionModelLabelId = useId();
+  const transcriptionModelDescriptionId = useId();
   const [notebook, setNotebook] = useState<Notebook>(loadNotebook);
   const [view, setView] = useState<View>('Recording workspace');
   const [course, setCourse] = useState<Course>('All courses');
@@ -163,7 +172,16 @@ export default function App() {
     useState<Exclude<Course, 'All courses'>>('Computer science');
   const [message, setMessage] = useState('');
   const [saveFailed, setSaveFailed] = useState(false);
+  const [transcriptionModel, setTranscriptionModel] =
+    useState<TranscriptionModelId>(defaultTranscriptionModelId);
+  const [transcriptionModelDraft, setTranscriptionModelDraft] =
+    useState<TranscriptionModelId>(defaultTranscriptionModelId);
+  const [settingsLoading, setSettingsLoading] = useState(false);
+  const [settingsSaving, setSettingsSaving] = useState(false);
   const active = notebook.sessions.find((session) => session.id === activeId);
+  const selectedTranscriptionModel = getTranscriptionModel(
+    transcriptionModelDraft,
+  );
   const done = notebook.tasks.filter((task) => task.done).length;
   const sessions = notebook.sessions.filter(
     (session) =>
@@ -204,6 +222,28 @@ export default function App() {
   };
   const openDialog = (kind: Exclude<DialogKind, null>) => {
     setTitle(kind === 'settings' ? notebook.name : '');
+    if (kind === 'settings') {
+      setTranscriptionModelDraft(transcriptionModel);
+      setSettingsLoading(true);
+      void getWorkspaceApi()
+        .getPreferences()
+        .then((result) => {
+          if (!result.ok) {
+            setMessage(
+              'Transcription settings could not be loaded. Please retry.',
+            );
+            return;
+          }
+          setTranscriptionModel(result.value.transcriptionModel);
+          setTranscriptionModelDraft(result.value.transcriptionModel);
+        })
+        .catch(() =>
+          setMessage(
+            'Transcription settings could not be loaded. Please retry.',
+          ),
+        )
+        .finally(() => setSettingsLoading(false));
+    }
     setDialog(kind);
   };
   const updateNote = (field: 'title' | 'notes', value: string) =>
@@ -220,11 +260,30 @@ export default function App() {
         task.id === id ? { ...task, done: !task.done } : task,
       ),
     }));
-  const saveDialog = (event: React.FormEvent) => {
+  const saveDialog = async (event: React.FormEvent) => {
     event.preventDefault();
     if (!title.trim()) return;
-    if (dialog === 'settings')
+    if (dialog === 'settings') {
       setNotebook((previous) => ({ ...previous, name: title.trim() }));
+      if (transcriptionModelDraft !== transcriptionModel) {
+        setSettingsSaving(true);
+        try {
+          const result = await getWorkspaceApi().setPreferences({
+            transcriptionModel: transcriptionModelDraft,
+          });
+          if (!result.ok) {
+            setMessage(result.error.message);
+            return;
+          }
+          setTranscriptionModel(result.value.transcriptionModel);
+        } catch {
+          setMessage('Transcription model could not be saved. Please retry.');
+          return;
+        } finally {
+          setSettingsSaving(false);
+        }
+      }
+    }
     if (dialog === 'task')
       setNotebook((previous) => ({
         ...previous,
@@ -665,6 +724,12 @@ export default function App() {
                 Recording and transcription are coming soon.
               </DialogDescription>
             )}
+            {dialog === 'settings' && (
+              <DialogDescription>
+                Model changes apply to new transcriptions. Saved transcripts and
+                tasks stay unchanged.
+              </DialogDescription>
+            )}
           </DialogHeader>
           <form className="grid gap-5" onSubmit={saveDialog}>
             <label className="grid gap-2 text-sm font-medium">
@@ -687,6 +752,50 @@ export default function App() {
                 }
               />
             </label>
+            {dialog === 'settings' && (
+              <div className="grid gap-2">
+                <label
+                  className="text-sm font-medium"
+                  id={transcriptionModelLabelId}
+                >
+                  Transcription model
+                </label>
+                <Select
+                  disabled={settingsLoading}
+                  value={transcriptionModelDraft}
+                  onValueChange={(value) => {
+                    const parsed = TranscriptionModelId.safeParse(value);
+                    if (parsed.success) setTranscriptionModelDraft(parsed.data);
+                  }}
+                >
+                  <SelectTrigger
+                    aria-describedby={transcriptionModelDescriptionId}
+                    aria-labelledby={transcriptionModelLabelId}
+                    className="h-auto min-h-10 w-full bg-card"
+                  >
+                    <SelectValue>{selectedTranscriptionModel.name}</SelectValue>
+                  </SelectTrigger>
+                  <SelectContent>
+                    {transcriptionModels.map((model) => (
+                      <SelectItem key={model.id} value={model.id}>
+                        {model.name}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+                <div
+                  className="rounded-lg border border-border bg-muted/40 p-3"
+                  id={transcriptionModelDescriptionId}
+                >
+                  <p className="text-xs leading-5 text-muted-foreground">
+                    {selectedTranscriptionModel.summary}
+                  </p>
+                  <code className="mt-1 block break-all text-[11px] text-muted-foreground">
+                    {selectedTranscriptionModel.id}
+                  </code>
+                </div>
+              </div>
+            )}
             {dialog !== 'settings' && (
               <label className="grid gap-2 text-sm font-medium">
                 Course
@@ -711,11 +820,13 @@ export default function App() {
             )}
             <Button
               className="mt-2 h-10"
-              disabled={!title.trim()}
+              disabled={!title.trim() || settingsLoading || settingsSaving}
               type="submit"
             >
               {dialog === 'settings'
-                ? 'Save changes'
+                ? settingsSaving
+                  ? 'Saving changes…'
+                  : 'Save changes'
                 : dialog === 'task'
                   ? 'Add to-do'
                   : 'Create session'}
