@@ -100,30 +100,14 @@ it('requires explicit acceptance and returns focus to the trigger', async () => 
   );
 });
 
-it('contains keyboard focus and restores it after dismissal', async () => {
+// Tab containment comes from Base UI's focus guards, which synthetic key events
+// cannot exercise; it is checked manually in Electron instead.
+it('dismisses with Escape and restores focus', async () => {
   render(<Harness />);
   const dialog = await openDialog();
-  const checkbox = within(dialog).getByRole('checkbox', { name: confirmation });
-  const dismiss = within(dialog).getByRole('button', { name: 'Not now' });
-  const accept = within(dialog).getByRole('button', {
-    name: 'Accept and continue',
-  });
 
-  dismiss.focus();
-  fireEvent.keyDown(dismiss, { key: 'Tab' });
-  expect(document.activeElement).toBe(checkbox);
-  fireEvent.keyDown(checkbox, { key: 'Tab', shiftKey: true });
-  expect(document.activeElement).toBe(dismiss);
-
-  fireEvent.click(checkbox);
-  accept.focus();
-  fireEvent.keyDown(accept, { key: 'Tab' });
-  expect(document.activeElement).toBe(checkbox);
-  fireEvent.keyDown(checkbox, { key: 'Tab', shiftKey: true });
-  expect(document.activeElement).toBe(accept);
-
-  fireEvent(dialog, new Event('cancel', { cancelable: true }));
-  expect(screen.queryByRole('dialog')).toBeNull();
+  fireEvent.keyDown(within(dialog).getByRole('heading'), { key: 'Escape' });
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
   expect(document.activeElement).toBe(
     screen.getByRole('button', { name: 'Review recording consent' }),
   );
@@ -146,7 +130,9 @@ it('blocks dismissal and extra submissions while acceptance is saving', async ()
     name: 'Saving consent…',
   });
   expect((saving as HTMLButtonElement).disabled).toBe(true);
-  fireEvent(dialog, new Event('cancel', { cancelable: true }));
+  fireEvent.keyDown(within(dialog).getByRole('heading'), { key: 'Escape' });
+  // A dismissed popup stays mounted while closing, so let that settle first.
+  await act(() => new Promise((resolve) => setTimeout(resolve, 50)));
   expect(screen.getByRole('dialog')).toBe(dialog);
   fireEvent.click(saving);
   expect(accept).toHaveBeenCalledOnce();

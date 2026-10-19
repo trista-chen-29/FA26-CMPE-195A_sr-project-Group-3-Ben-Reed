@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
+import { cn } from '../lib/utils';
 import {
   Check,
   Clock3,
@@ -12,16 +13,25 @@ import {
   Square,
   X,
 } from 'lucide-react';
+import { Alert } from '../components/ui/alert';
+import { Badge } from '../components/ui/badge';
+import { Button } from '../components/ui/button';
+import { Checkbox } from '../components/ui/checkbox';
+import { Input } from '../components/ui/input';
+import { Label } from '../components/ui/label';
 import type { CatchApi } from '../shared/api';
 import type { Recording, RecordingSummary } from '../shared/contracts';
 import { ConsentDialog } from './consent-dialog';
 import { sampleLecture } from './fixtures';
 import { getWorkspaceApi, unwrap } from './preview-api';
-import './workspace.css';
 
 type Props = { api?: CatchApi; preview?: boolean };
 type Capture = { startedAt: number };
 const defaultLectureTitle = 'Untitled lecture';
+const panelHeading = 'mb-4 flex items-center justify-between gap-3';
+const panelTitle = 'flex items-center gap-2 font-serif text-xl';
+const emptyState =
+  'flex min-h-44 flex-col items-center justify-center gap-4 p-5 text-center text-muted-foreground lg:min-h-56';
 
 function formatDuration(durationMs: number): string {
   const seconds = Math.floor(Math.max(0, durationMs) / 1000);
@@ -38,6 +48,7 @@ const recordingDate = (recording: RecordingSummary) =>
 
 export function RecordingWorkspace({ api, preview }: Props) {
   const isPreview = preview ?? !window.api;
+  const titleId = useId();
   const [client, setClient] = useState<CatchApi | null>(null);
   const [loaded, setLoaded] = useState(false);
   const [history, setHistory] = useState<RecordingSummary[]>([]);
@@ -210,45 +221,63 @@ export function RecordingWorkspace({ api, preview }: Props) {
   };
 
   return (
-    <div className="recording-workspace">
-      <div className="workspace-introduction">
+    <div>
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-3.5 text-sm leading-relaxed">
         <p>
           One place for your lecture, the words worth keeping, and what comes
           next.
         </p>
         {isPreview && (
-          <span className="sample-badge">Workspace preview · sample data</span>
+          <Badge
+            variant="outline"
+            className="border-lavender/30 bg-lavender/10 font-normal"
+          >
+            Workspace preview · sample data
+          </Badge>
         )}
       </div>
       {isPreview && (
-        <p className="workspace-preview-note">
+        <p className="mb-6 text-xs leading-relaxed text-muted-foreground">
           Try the controls with a simulated recording. No microphone is used, no
           model is downloaded, and sample lectures stay in memory until you
           reload.
         </p>
       )}
       {error && (
-        <p className="workspace-error" role="alert">
+        <Alert variant="destructive" className="my-3">
           {error}
-        </p>
+        </Alert>
       )}
       <section
-        className={`workspace-recorder state-${mode}`}
+        className="sticky top-3 z-10 mb-6 rounded-xl border border-sage/30 bg-secondary/70 p-4 shadow-sm backdrop-blur-sm lg:p-5"
         aria-labelledby="workspace-recorder-heading"
       >
-        <div className="workspace-recorder-heading">
-          <span className="recorder-icon">
-            <Mic size={20} />
-          </span>
+        <div className="flex items-center gap-3">
+          <Mic className="size-5 text-sage max-md:hidden" aria-hidden="true" />
           <div>
-            <h2 id="workspace-recorder-heading">Catch this lecture</h2>
+            <h2
+              id="workspace-recorder-heading"
+              className="font-serif text-lg md:text-xl"
+            >
+              Catch this lecture
+            </h2>
             <div
-              className="workspace-status"
+              className="mt-1.5 flex items-center gap-1.5 text-[11px] text-muted-foreground md:text-xs"
               role="status"
               aria-live="polite"
               aria-atomic="true"
             >
-              <span className="status-dot" aria-hidden="true" />
+              <span
+                className={cn(
+                  'size-1.5 shrink-0 rounded-full',
+                  mode === 'recording'
+                    ? 'bg-destructive'
+                    : mode === 'processing'
+                      ? 'bg-lavender'
+                      : 'bg-sage',
+                )}
+                aria-hidden="true"
+              />
               {!loaded
                 ? 'Loading workspace…'
                 : mode === 'recording'
@@ -261,92 +290,101 @@ export function RecordingWorkspace({ api, preview }: Props) {
             </div>
           </div>
           <span
-            className="workspace-timer"
+            className="ml-auto text-lg tracking-wider text-muted-foreground tabular-nums md:text-xl"
             aria-label={`Lecture duration ${formatDuration(duration)}`}
           >
             {formatDuration(duration)}
           </span>
         </div>
-        <div className="workspace-recorder-controls">
-          <label className="workspace-title">
-            Lecture title
-            <input
+        <div className="my-4 flex flex-wrap items-end gap-3 lg:gap-4">
+          <div className="min-w-44 flex-1">
+            <Label
+              htmlFor={titleId}
+              className="text-xs font-normal text-muted-foreground"
+            >
+              Lecture title
+            </Label>
+            <Input
+              id={titleId}
+              className="mt-1.5 h-10 bg-card"
               maxLength={200}
               value={selected?.title ?? title}
               disabled={busy || mode !== 'idle' || Boolean(selected)}
               onChange={(event) => setTitle(event.target.value)}
             />
-          </label>
-          <div className="workspace-control-buttons">
+          </div>
+          <div className="flex flex-wrap items-center gap-2.5">
             {mode === 'recording' ? (
               <>
-                <button
+                <Button
                   ref={stopButton}
-                  className="primary-button"
+                  className="h-10 px-3.5"
                   disabled={busy}
                   onClick={stop}
                 >
-                  <Square size={15} />
+                  <Square />
                   Stop preview
-                </button>
-                <button
-                  className="secondary-button"
+                </Button>
+                <Button
+                  variant="outline"
+                  className="h-10 px-3"
                   disabled={busy}
                   onClick={cancel}
                 >
-                  <X size={15} />
+                  <X />
                   Cancel preview
-                </button>
+                </Button>
               </>
             ) : mode === 'processing' ? (
               <>
                 <LoaderCircle
-                  className="processing-spinner"
+                  className="size-5 animate-spin text-lavender [animation-duration:1.5s] motion-reduce:animate-none"
                   aria-hidden="true"
-                  size={20}
                 />
                 {isPreview ? (
-                  <button
+                  <Button
                     ref={finishButton}
-                    className="primary-button"
+                    className="h-10 px-3.5"
                     disabled={busy}
                     onClick={completeSample}
                   >
                     Finish sample processing
-                  </button>
+                  </Button>
                 ) : (
                   <>
-                    <p>
+                    <p className="text-sm text-muted-foreground">
                       Transcript and tasks will appear when processing finishes.
                     </p>
-                    <button
+                    <Button
                       ref={newLectureButton}
-                      className="secondary-button"
+                      variant="outline"
+                      className="h-10 px-3"
                       disabled={busy}
                       onClick={startNewLecture}
                     >
-                      <Plus size={15} />
+                      <Plus />
                       New lecture
-                    </button>
+                    </Button>
                   </>
                 )}
               </>
             ) : (
               <>
                 {selected && (
-                  <button
+                  <Button
                     ref={newLectureButton}
-                    className="secondary-button"
+                    variant="outline"
+                    className="h-10 px-3"
                     disabled={busy}
                     onClick={startNewLecture}
                   >
-                    <Plus size={15} />
+                    <Plus />
                     New lecture
-                  </button>
+                  </Button>
                 )}
-                <button
+                <Button
                   ref={recordButton}
-                  className="primary-button"
+                  className="h-10 px-3.5"
                   disabled={
                     !loaded ||
                     busy ||
@@ -356,64 +394,68 @@ export function RecordingWorkspace({ api, preview }: Props) {
                   }
                   onClick={start}
                 >
-                  <Mic size={16} />
+                  <Mic />
                   {isPreview
                     ? 'Start preview recording'
                     : 'Recording coming in #3'}
-                </button>
+                </Button>
               </>
             )}
           </div>
         </div>
-        <div className="workspace-consent-status">
-          <ShieldCheck size={14} />
+        <div className="flex flex-wrap items-center gap-1.5 border-t border-sage/20 pt-3 text-[11px] text-muted-foreground">
+          <ShieldCheck className="size-3.5" aria-hidden="true" />
           <span>
             {consent
               ? 'Recording consent accepted'
               : 'Consent required before recording'}
           </span>
-          <button
-            className="text-button"
+          <Button
+            variant="link"
+            size="sm"
+            className="h-auto p-1.5 text-[11px] md:ml-auto"
             disabled={!loaded || busy || mode !== 'idle'}
             onClick={() => setConsentOpen(true)}
           >
             Review recording consent
-          </button>
+          </Button>
         </div>
       </section>
 
-      <div className="workspace-panels">
+      <div className="mb-7 grid gap-6 lg:grid-cols-[minmax(0,1.2fr)_minmax(0,0.8fr)]">
         <section
-          className="workspace-transcript"
+          className="paper-lines min-w-0 rounded-xl border bg-card p-4 md:p-6"
           aria-labelledby="workspace-transcript-heading"
           aria-busy={mode === 'processing'}
         >
-          <div className="workspace-panel-heading">
-            <h2 id="workspace-transcript-heading">
-              <FileText size={18} />
+          <div className={panelHeading}>
+            <h2 id="workspace-transcript-heading" className={panelTitle}>
+              <FileText className="size-4.5" aria-hidden="true" />
               Transcript
             </h2>
             {selected?.transcript && isPreview && (
-              <span>Sample transcript</span>
+              <span className="text-[11px] text-muted-foreground">
+                Sample transcript
+              </span>
             )}
           </div>
           {selected?.transcript ? (
-            <div className="workspace-transcript-text">
+            <div className="space-y-5 text-sm leading-8 wrap-anywhere">
               {selected.transcript.split('\n\n').map((paragraph, index) => (
                 <p key={index}>{paragraph}</p>
               ))}
             </div>
           ) : (
-            <div className="workspace-empty">
-              <FileText size={32} strokeWidth={1.3} />
-              <h3>
+            <div className={emptyState}>
+              <FileText className="size-8" strokeWidth={1.3} />
+              <h3 className="font-serif text-xl">
                 {mode === 'processing'
                   ? 'Preparing your transcript'
                   : mode === 'recording'
                     ? 'Your lecture is in progress'
                     : 'A fresh page for your lecture'}
               </h3>
-              <p>
+              <p className="text-sm leading-relaxed">
                 {mode === 'processing'
                   ? isPreview
                     ? 'Finish sample processing to explore the transcript and tasks.'
@@ -426,65 +468,77 @@ export function RecordingWorkspace({ api, preview }: Props) {
           )}
         </section>
         <section
-          className="workspace-tasks"
+          className="relative min-w-0 rounded-xl border border-warning bg-warning/35 p-4 md:p-6"
           aria-labelledby="workspace-tasks-heading"
           aria-busy={mode === 'processing'}
         >
           <div className="washi-tape" aria-hidden="true" />
-          <div className="workspace-panel-heading">
-            <h2 id="workspace-tasks-heading">
-              <ListTodo size={18} />
+          <div className={panelHeading}>
+            <h2 id="workspace-tasks-heading" className={panelTitle}>
+              <ListTodo className="size-4.5" aria-hidden="true" />
               Tasks
             </h2>
-            <span>{selected?.tasks.length ?? 0} tasks</span>
+            <span className="text-[11px] text-muted-foreground">
+              {selected?.tasks.length ?? 0} tasks
+            </span>
           </div>
           {selected?.tasks.length ? (
             <>
-              <ul className="workspace-task-list">
+              <ul>
                 {selected.tasks.map((task) => (
                   <li
                     key={task.id}
-                    className={task.completed ? 'completed' : ''}
+                    className="flex items-start gap-3 border-b border-dashed border-warning-foreground/25 py-4"
                   >
-                    <label>
-                      <input
-                        type="checkbox"
-                        checked={task.completed}
-                        disabled
-                      />
-                      <span>
-                        <strong>{task.title}</strong>
-                        {task.deadline && (
-                          <time dateTime={task.deadline.date}>
-                            Due{' '}
-                            {new Date(
-                              `${task.deadline.date}T00:00:00Z`,
-                            ).toLocaleDateString(undefined, {
-                              month: 'short',
-                              day: 'numeric',
-                              timeZone: 'UTC',
-                            })}
-                            {task.deadline.time
-                              ? ` at ${task.deadline.time} (${selected.timeZone})`
-                              : ' · any time that day'}
-                          </time>
+                    <Checkbox
+                      id={`${titleId}-${task.id}`}
+                      className="mt-1"
+                      checked={task.completed}
+                      disabled
+                    />
+                    <div className="min-w-0">
+                      <Label
+                        htmlFor={`${titleId}-${task.id}`}
+                        className={cn(
+                          'leading-relaxed wrap-anywhere peer-disabled:cursor-default peer-disabled:opacity-100',
+                          task.completed && 'text-muted-foreground',
                         )}
-                      </span>
-                    </label>
+                      >
+                        {task.title}
+                      </Label>
+                      {task.deadline && (
+                        <time
+                          className="mt-1.5 block text-[11px] text-warning-foreground"
+                          dateTime={task.deadline.date}
+                        >
+                          Due{' '}
+                          {new Date(
+                            `${task.deadline.date}T00:00:00Z`,
+                          ).toLocaleDateString(undefined, {
+                            month: 'short',
+                            day: 'numeric',
+                            timeZone: 'UTC',
+                          })}
+                          {task.deadline.time
+                            ? ` at ${task.deadline.time} (${selected.timeZone})`
+                            : ' · any time that day'}
+                        </time>
+                      )}
+                    </div>
                   </li>
                 ))}
               </ul>
-              <p className="workspace-task-total">
-                <Check size={14} />
+              <p className="mt-5 flex items-center gap-1.5 text-xs text-warning-foreground">
+                <Check className="size-3.5" aria-hidden="true" />
                 {selected.tasks.filter((task) => task.completed).length} of{' '}
                 {selected.tasks.length} complete
               </p>
             </>
           ) : (
-            <div className="workspace-empty">
-              <ListTodo size={30} strokeWidth={1.3} />
-              <h3>Room for what comes next</h3>
-              <p>
+            <div className={emptyState}>
+              <ListTodo className="size-7.5" strokeWidth={1.3} />
+              <h3 className="font-serif text-xl">Room for what comes next</h3>
+              <p className="text-sm leading-relaxed">
                 {mode === 'processing'
                   ? 'Tasks will appear alongside the processed transcript.'
                   : 'Tasks from this lecture will appear here.'}
@@ -495,19 +549,21 @@ export function RecordingWorkspace({ api, preview }: Props) {
       </div>
 
       <section
-        className="workspace-history"
+        className="mb-7 min-w-0 rounded-xl border bg-card p-4 md:p-6"
         aria-labelledby="workspace-history-heading"
       >
-        <div className="workspace-panel-heading">
-          <h2 id="workspace-history-heading">
-            <History size={18} />
+        <div className={panelHeading}>
+          <h2 id="workspace-history-heading" className={panelTitle}>
+            <History className="size-4.5" aria-hidden="true" />
             History
           </h2>
-          <span>{isPreview ? 'Samples in memory' : 'On this device'}</span>
+          <span className="text-[11px] text-muted-foreground">
+            {isPreview ? 'Samples in memory' : 'On this device'}
+          </span>
         </div>
         {!history.length ? (
-          <div className="workspace-history-empty">
-            <Clock3 size={22} />
+          <div className="flex items-center gap-3 text-xs leading-relaxed">
+            <Clock3 className="size-5.5" aria-hidden="true" />
             <p>
               {loaded
                 ? 'No lectures yet. Your completed recordings will appear here.'
@@ -515,34 +571,52 @@ export function RecordingWorkspace({ api, preview }: Props) {
             </p>
           </div>
         ) : (
-          <ul className="workspace-history-list">
+          <ul className="space-y-2.5">
             {history.map((recording) => (
               <li key={recording.id}>
-                <button
-                  className={selected?.id === recording.id ? 'selected' : ''}
+                <Button
+                  variant="ghost"
+                  className={cn(
+                    'h-auto w-full justify-start gap-3.5 border-border bg-muted/40 p-3.5 text-left whitespace-normal hover:bg-secondary',
+                    selected?.id === recording.id &&
+                      'border-sage/60 bg-secondary',
+                  )}
                   aria-pressed={selected?.id === recording.id}
                   disabled={busy || mode !== 'idle'}
                   onClick={() => selectRecording(recording.id)}
                 >
-                  <span className="history-lecture-icon">
-                    <FileText size={19} />
-                  </span>
-                  <span className="history-lecture-title">
-                    <strong>{recording.title}</strong>
-                    <span>
+                  <FileText className="size-5 text-sage" aria-hidden="true" />
+                  <span className="min-w-0">
+                    <strong className="block font-medium wrap-anywhere">
+                      {recording.title}
+                    </strong>
+                    <span className="mt-1 block text-[11px] font-normal text-muted-foreground">
                       {recordingDate(recording)} ·{' '}
                       {formatDuration(recording.durationMs)}
                       {isPreview ? ' · Sample' : ''}
                     </span>
                   </span>
-                  <span className={`history-state status-${recording.status}`}>
+                  <Badge
+                    variant={
+                      recording.status === 'ready'
+                        ? 'secondary'
+                        : recording.status === 'processing'
+                          ? 'outline'
+                          : 'destructive'
+                    }
+                    className={cn(
+                      'ml-auto rounded-md font-normal',
+                      recording.status === 'processing' &&
+                        'border-lavender/30 bg-lavender/10',
+                    )}
+                  >
                     {recording.status === 'ready'
                       ? 'Ready'
                       : recording.status === 'processing'
                         ? 'Processing'
                         : 'Needs attention'}
-                  </span>
-                </button>
+                  </Badge>
+                </Button>
               </li>
             ))}
           </ul>
