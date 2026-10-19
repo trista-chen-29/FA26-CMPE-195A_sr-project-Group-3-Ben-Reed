@@ -22,21 +22,24 @@ processing state, error code/message, and a revision number. `tasks` holds its
 generated ID, title, optional wall-clock deadline, completion state, origin
 (`manual` or `extracted`), order, and its required `recording_id`. The foreign
 key cascades on recording deletion. `settings` holds the known boolean keys
-`consentAccepted` and `liveTranscript`, both initialized to `false`.
+`consentAccepted` and `liveTranscript`, initialized from the shared application
+defaults without replacing values already stored by the user.
 
 Every database mutation uses `BEGIN IMMEDIATE`, exports to a sibling temporary
-file, then atomically renames it into place. A process-local write queue and
-Electron's single-instance lock prevent competing writers. If persistence
-fails, the store restores its pre-transaction SQLite snapshot and returns a
-typed `STORAGE_FAILED` result.
+file, then atomically renames it into place. Audio appends and finalization use
+the same process-local write queue, while Electron's single-instance lock
+prevents a second process from becoming a writer. If final database persistence
+fails, the SQLite snapshot is restored and completed audio is moved back to its
+retryable partial path. Saved audio playback reads only the requested validated
+byte range rather than loading a full lecture into memory.
 
 ## Renderer boundary and Electron configuration
 
 Preload exposes only the named `window.api` methods in `src/shared/api.ts`.
-Main validates the sender's main frame and local `file:` or Vite localhost URL,
-then validates every payload with strict shared schemas. IDs are constrained
-generated identifiers, and no API accepts arbitrary paths or exposes Node or
-`ipcRenderer` to the renderer.
+Main validates the sender's main frame against the configured Vite development
+origin or the exact packaged renderer file, then validates every payload with
+strict shared schemas. IDs are constrained generated identifiers, and no API
+accepts arbitrary paths or exposes Node or `ipcRenderer` to the renderer.
 
 The main window uses `contextIsolation: true`, `nodeIntegration: false`, and
 `sandbox: true`. New windows and non-local navigations are denied. This is an

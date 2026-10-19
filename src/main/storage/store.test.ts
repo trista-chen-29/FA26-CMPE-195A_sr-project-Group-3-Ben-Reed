@@ -1,16 +1,21 @@
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 
+import { defaultPreferences } from '../../shared/contracts';
 import { CatchStore, StorageError } from './store';
 
 const directories: string[] = [];
 
-async function storeInTemporaryDirectory(): Promise<CatchStore> {
+async function temporaryDirectory(): Promise<string> {
   const directory = await mkdtemp(path.join(os.tmpdir(), 'catch-store-'));
   directories.push(directory);
-  return CatchStore.open(directory);
+  return directory;
+}
+
+async function storeInTemporaryDirectory(): Promise<CatchStore> {
+  return CatchStore.open(await temporaryDirectory());
 }
 
 async function recording(store: CatchStore) {
@@ -44,10 +49,7 @@ describe('CatchStore', () => {
   it('creates first-run preferences with safe defaults', async () => {
     const store = await storeInTemporaryDirectory();
 
-    expect(await store.getPreferences()).toEqual({
-      consentAccepted: false,
-      liveTranscript: false,
-    });
+    expect(await store.getPreferences()).toEqual(defaultPreferences);
   });
 
   it('persists recordings, tasks, and preferences across a reopen', async () => {
@@ -79,8 +81,8 @@ describe('CatchStore', () => {
 
     const reopened = await CatchStore.open(store.paths.root);
     expect(await reopened.getPreferences()).toEqual({
+      ...defaultPreferences,
       consentAccepted: true,
-      liveTranscript: false,
     });
     expect(await reopened.listRecordings()).toEqual([
       expect.objectContaining({ id: created.id, revision: updated.revision }),
@@ -182,6 +184,90 @@ describe('CatchStore', () => {
     expect((await failingStore.getRecording(created.id))?.transcript).toBe('');
     const reopened = await CatchStore.open(root);
     expect((await reopened.getRecording(created.id))?.transcript).toBe('');
+  });
+
+  it('restores completed audio for retry when final database persistence fails', async () => {
+    const root = await temporaryDirectory();
+    let writes = 0;
+    const store = await CatchStore.open(root, {
+      persistDatabase: async (data, paths) => {
+        if (writes++ === 1) throw new Error('Synthetic disk failure');
+        await writeFile(paths.database, data);
+      },
+    });
+    const { recordingId } = await store.beginAudio({
+      mimeType: 'audio/webm',
+      startedAt: 1_760_000_000_000,
+      timeZone: 'UTC',
+    });
+    await store.appendAudio({
+      recordingId,
+      seq: 0,
+      bytes: new Uint8Array([1, 2, 3]),
+    });
+    const finalize = {
+      recordingId,
+      chunkCount: 1,
+      durationMs: 3_000,
+      title: 'Synthetic lecture',
+    };
+
+    await expect(store.finalizeAudio(finalize)).rejects.toMatchObject<
+      Partial<StorageError>
+    >({ code: 'STORAGE_FAILED' });
+    expect(await store.getRecording(recordingId)).toBeNull();
+    expect(
+      new Uint8Array(
+        await readFile(
+          path.join(store.paths.recordings, `${recordingId}.partial`),
+        ),
+      ),
+    ).toEqual(new Uint8Array([1, 2, 3]));
+
+    const retried = await store.finalizeAudio(finalize);
+    expect(retried.audio.byteLength).toBe(3);
+    expect(
+      await store.readAudio({ recordingId, offset: 1, length: 8 }),
+    ).toEqual(new Uint8Array([2, 3]));
+    expect(
+      await store.readAudio({ recordingId, offset: 3, length: 8 }),
+    ).toEqual(new Uint8Array());
+  });
+
+  it('serializes overlapping audio chunks with the same sequence', async () => {
+    const store = await storeInTemporaryDirectory();
+    const { recordingId } = await store.beginAudio({
+      mimeType: 'audio/webm',
+      startedAt: 1_760_000_000_000,
+      timeZone: 'UTC',
+    });
+
+    const results = await Promise.allSettled([
+      store.appendAudio({
+        recordingId,
+        seq: 0,
+        bytes: new Uint8Array([1]),
+      }),
+      store.appendAudio({
+        recordingId,
+        seq: 0,
+        bytes: new Uint8Array([2]),
+      }),
+    ]);
+    expect(results.filter(({ status }) => status === 'fulfilled')).toHaveLength(
+      1,
+    );
+    expect(results.filter(({ status }) => status === 'rejected')).toHaveLength(
+      1,
+    );
+
+    const saved = await store.finalizeAudio({
+      recordingId,
+      chunkCount: 1,
+      durationMs: 1_000,
+      title: 'Concurrent synthetic lecture',
+    });
+    expect(saved.audio.byteLength).toBe(1);
   });
 
   it('requires ordered chunks and never creates a session after cancellation', async () => {

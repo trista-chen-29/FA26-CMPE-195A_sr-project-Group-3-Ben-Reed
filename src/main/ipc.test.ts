@@ -32,6 +32,7 @@ import { registerIpc } from './ipc';
 import { type CatchStore } from './storage/store';
 
 const validId = 'recording-0001';
+const rendererEntryUrl = 'file:///catch/index.html';
 
 function trustedEvent(url = 'file:///catch/index.html') {
   const frame = { url };
@@ -74,7 +75,7 @@ describe('registerIpc', () => {
 
   it('rejects untrusted senders before calling storage', async () => {
     const store = storeStub();
-    registerIpc(store);
+    registerIpc(store, rendererEntryUrl);
 
     await expect(
       handler(channels.getRecording)(
@@ -90,7 +91,7 @@ describe('registerIpc', () => {
 
   it('rejects malformed IDs and filesystem-path payloads', async () => {
     const store = storeStub();
-    registerIpc(store);
+    registerIpc(store, rendererEntryUrl);
 
     await expect(
       handler(channels.getRecording)(trustedEvent(), '../../private-data'),
@@ -109,7 +110,7 @@ describe('registerIpc', () => {
 
   it('returns typed not-found errors instead of throwing across IPC', async () => {
     const store = storeStub();
-    registerIpc(store);
+    registerIpc(store, rendererEntryUrl);
 
     await expect(
       handler(channels.getRecording)(trustedEvent(), validId),
@@ -117,5 +118,27 @@ describe('registerIpc', () => {
       ok: false,
       error: { code: 'NOT_FOUND', message: 'Recording not found.' },
     });
+  });
+
+  it('rejects other local files and spoofed development origins', async () => {
+    const store = storeStub();
+    registerIpc(store, 'http://localhost:5173');
+
+    await expect(
+      handler(channels.getRecording)(
+        trustedEvent('http://localhost:5173@evil.example/'),
+        validId,
+      ),
+    ).resolves.toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
+
+    electron.handlers.clear();
+    registerIpc(store, rendererEntryUrl);
+    await expect(
+      handler(channels.getRecording)(
+        trustedEvent('file:///private/tmp/untrusted.html'),
+        validId,
+      ),
+    ).resolves.toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
+    expect(store.getRecording).not.toHaveBeenCalled();
   });
 });

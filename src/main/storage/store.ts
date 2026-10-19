@@ -1,4 +1,12 @@
-import { appendFile, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import {
+  appendFile,
+  open,
+  readFile,
+  rename,
+  rm,
+  stat,
+  writeFile,
+} from 'node:fs/promises';
 import path from 'node:path';
 import inlineInitSqlJs, { type Database } from 'sql.js/dist/sql-wasm-inline.js';
 
@@ -88,7 +96,7 @@ export class CatchStore {
     private readonly persistDatabase: PersistDatabase = writeDatabaseFile,
   ) {}
 
-  private writeTail = Promise.resolve();
+  private writeTail: Promise<unknown> = Promise.resolve();
 
   static async open(
     root: string,
@@ -261,20 +269,26 @@ export class CatchStore {
   }
 
   async appendAudio(input: AudioAppend): Promise<void> {
-    const partial = this.partials.get(input.recordingId);
-    if (!partial)
-      throw new StorageError('NOT_FOUND', 'Recording is not in progress.');
-    if (input.seq !== partial.nextSequence) {
-      throw new StorageError(
-        'CONFLICT',
-        'Audio chunks must be saved in order.',
-      );
-    }
-    await appendFile(partial.path, input.bytes);
-    partial.nextSequence += 1;
+    await this.enqueueWrite(async () => {
+      const partial = this.partials.get(input.recordingId);
+      if (!partial)
+        throw new StorageError('NOT_FOUND', 'Recording is not in progress.');
+      if (input.seq !== partial.nextSequence) {
+        throw new StorageError(
+          'CONFLICT',
+          'Audio chunks must be saved in order.',
+        );
+      }
+      await appendFile(partial.path, input.bytes);
+      partial.nextSequence += 1;
+    });
   }
 
   async finalizeAudio(input: AudioFinalize): Promise<Recording> {
+    return this.enqueueWrite(() => this.finalizeQueuedAudio(input));
+  }
+
+  private async finalizeQueuedAudio(input: AudioFinalize): Promise<Recording> {
     const partial = this.partials.get(input.recordingId);
     if (!partial)
       throw new StorageError('NOT_FOUND', 'Recording is not in progress.');
@@ -282,10 +296,12 @@ export class CatchStore {
       throw new StorageError('CONFLICT', 'Audio recording is incomplete.');
     }
     const audioPath = this.audioPath(input.recordingId, partial.mimeType);
+    let movedToFinalPath = false;
     try {
+      const audio = await stat(partial.path);
       await rename(partial.path, audioPath);
-      const audio = await readFile(audioPath);
-      await this.transaction(() => {
+      movedToFinalPath = true;
+      await this.runTransaction(() => {
         this.database.run(
           `INSERT INTO recordings
            (id, title, started_at, time_zone, duration_ms, audio_mime_type,
@@ -299,17 +315,23 @@ export class CatchStore {
             partial.timeZone,
             input.durationMs,
             partial.mimeType,
-            audio.byteLength,
+            audio.size,
           ],
         );
       });
     } catch (error) {
-      await rm(audioPath, { force: true });
+      if (movedToFinalPath) {
+        try {
+          await rename(audioPath, partial.path);
+        } catch {
+          // Keep the completed audio at its final path for startup recovery.
+          this.partials.delete(input.recordingId);
+        }
+      }
       if (error instanceof StorageError) throw error;
       throw new StorageError('STORAGE_FAILED', 'Recording could not be saved.');
-    } finally {
-      this.partials.delete(input.recordingId);
     }
+    this.partials.delete(input.recordingId);
     const recording = await this.getRecording(input.recordingId);
     if (!recording)
       throw new StorageError('STORAGE_FAILED', 'Recording could not be saved.');
@@ -317,19 +339,33 @@ export class CatchStore {
   }
 
   async cancelAudio(id: string): Promise<void> {
-    const partial = this.partials.get(id);
-    this.partials.delete(id);
-    if (partial) await rm(partial.path, { force: true });
+    await this.enqueueWrite(async () => {
+      const partial = this.partials.get(id);
+      this.partials.delete(id);
+      if (partial) await rm(partial.path, { force: true });
+    });
   }
 
   async readAudio(input: AudioRead): Promise<Uint8Array> {
     const recording = await this.getRecording(input.recordingId);
     if (!recording) throw new StorageError('NOT_FOUND', 'Audio not found.');
     try {
-      const audio = await readFile(
+      const audio = await open(
         this.audioPath(input.recordingId, recording.audio.mimeType),
+        'r',
       );
-      return audio.subarray(input.offset, input.offset + input.length);
+      try {
+        const bytes = Buffer.alloc(input.length);
+        const { bytesRead } = await audio.read(
+          bytes,
+          0,
+          input.length,
+          input.offset,
+        );
+        return Uint8Array.from(bytes.subarray(0, bytesRead));
+      } finally {
+        await audio.close();
+      }
     } catch {
       throw new StorageError('NOT_FOUND', 'Audio not found.');
     }
@@ -401,12 +437,15 @@ export class CatchStore {
          key TEXT PRIMARY KEY,
          value TEXT NOT NULL
        );
-       INSERT OR IGNORE INTO settings (key, value) VALUES
-         ('consentAccepted', 'false'),
-         ('liveTranscript', 'false');
        CREATE INDEX IF NOT EXISTS tasks_recording_idx ON tasks(recording_id, position);
        CREATE INDEX IF NOT EXISTS recordings_started_idx ON recordings(started_at DESC);`,
     );
+    Object.entries(defaultPreferences).forEach(([key, value]) => {
+      this.database.run(
+        'INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)',
+        [key, String(value)],
+      );
+    });
     const version = this.one<{ version: number }>(
       'SELECT version FROM schema_version LIMIT 1',
     );
@@ -420,7 +459,11 @@ export class CatchStore {
   }
 
   private transaction(operation: () => void): Promise<void> {
-    const next = this.writeTail.then(() => this.runTransaction(operation));
+    return this.enqueueWrite(() => this.runTransaction(operation));
+  }
+
+  private enqueueWrite<T>(operation: () => Promise<T>): Promise<T> {
+    const next = this.writeTail.then(operation);
     this.writeTail = next.catch(() => undefined);
     return next;
   }
