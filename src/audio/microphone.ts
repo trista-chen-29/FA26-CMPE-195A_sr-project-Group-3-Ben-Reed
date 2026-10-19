@@ -54,6 +54,10 @@ export type StartMicrophoneOptions = {
   // Live captions: mono PCM at WHISPER_SAMPLE_RATE in 100 ms blocks, until
   // Stop or Cancel. Omit it to skip the audio tap entirely.
   onPcm?: (samples: Float32Array) => void;
+  // Streams each encoded chunk (about one per second, in order) instead of
+  // keeping the recording in memory; the clip returned by stop() is then
+  // empty. Never called after Cancel.
+  onChunk?: (chunk: Blob) => void;
 };
 
 export type StartMicrophone = (
@@ -106,6 +110,7 @@ export const startMicrophone: StartMicrophone = async ({
   onLevel,
   onDeviceLost,
   onPcm,
+  onChunk,
 } = {}) => {
   if (
     !navigator.mediaDevices?.getUserMedia ||
@@ -174,7 +179,9 @@ export const startMicrophone: StartMicrophone = async ({
     const chunks: Blob[] = [];
     let cancelled = false;
     recorder.addEventListener('dataavailable', (event) => {
-      if (!cancelled && event.data.size > 0) chunks.push(event.data);
+      if (cancelled || event.data.size === 0) return;
+      if (onChunk) onChunk(event.data);
+      else chunks.push(event.data);
     });
     // Resolves once the recorder has flushed its last chunk, whether it was
     // stopped by us or by the track ending.

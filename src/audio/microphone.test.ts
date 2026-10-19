@@ -268,3 +268,20 @@ it('releases the microphone when the worklet cannot load', async () => {
   });
   releasedEverything();
 });
+
+it('streams chunks instead of keeping them when onChunk is given', async () => {
+  const onChunk = vi.fn();
+  const capture = await startMicrophone({ onChunk });
+  FakeRecorder.last.emit('head');
+  const clip = await capture.stop();
+  expect(onChunk.mock.calls.map(([chunk]) => chunk.size)).toEqual([4, 4]);
+  expect(clip.blob.size).toBe(0);
+});
+
+it('stops streaming chunks after cancel', async () => {
+  const onChunk = vi.fn();
+  const capture = await startMicrophone({ onChunk });
+  capture.cancel();
+  FakeRecorder.last.emit('late');
+  expect(onChunk).toHaveBeenCalledTimes(0);
+});

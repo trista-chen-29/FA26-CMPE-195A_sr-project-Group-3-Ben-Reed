@@ -107,11 +107,18 @@ beforeEach(() => {
     lastCapture = {
       options,
       mimeType: 'audio/webm;codecs=opus',
-      stop: vi.fn(async () => ({
-        blob: new Blob(['audio'], { type: 'audio/webm;codecs=opus' }),
-        mimeType: 'audio/webm;codecs=opus',
-        durationMs: 1000,
-      })),
+      // Like MediaRecorder, the last chunk is delivered as recording stops;
+      // the workspace streams it to storage rather than keeping a clip.
+      stop: vi.fn(async () => {
+        options.onChunk?.(
+          new Blob(['audio'], { type: 'audio/webm;codecs=opus' }),
+        );
+        return {
+          blob: new Blob([], { type: 'audio/webm;codecs=opus' }),
+          mimeType: 'audio/webm;codecs=opus',
+          durationMs: 1000,
+        };
+      }),
       cancel: vi.fn<MicrophoneCapture['cancel']>(),
     };
     return lastCapture;
@@ -223,7 +230,8 @@ describe('first-run recording consent', () => {
     expect(microphoneStart).not.toHaveBeenCalled();
     fireEvent.click(record);
     await screen.findByText('Recording — microphone in use');
-    expect(begin).not.toHaveBeenCalled();
+    // Storage opens only once the student has started recording.
+    expect(begin).toHaveBeenCalledOnce();
     expect(microphone).toHaveBeenCalledOnce();
     expect(microphoneStart).toHaveBeenCalledOnce();
   });
@@ -373,7 +381,14 @@ describe('recording workspace with shared mocks', () => {
     expect(
       screen.getByRole('button', { name: /Practice lecture.*Ready/ }),
     ).toBeTruthy();
-    expect(unwrap(await api.listRecordings())).toEqual([]);
+    // The recording is stored and its transcript saved through the API.
+    const stored = unwrap(await api.listRecordings());
+    expect(stored).toHaveLength(1);
+    expect(unwrap(await api.getRecording(stored[0].id))).toMatchObject({
+      title: 'Practice lecture',
+      status: 'ready',
+      transcript: 'Hello class.',
+    });
     expect(microphone).toHaveBeenCalledOnce();
     expect(lastCapture.stop).toHaveBeenCalledOnce();
     expect(
@@ -420,7 +435,7 @@ describe('recording workspace with shared mocks', () => {
     expect(sampleLecture.tasks[0].completed).toBe(false);
   });
 
-  it('cancels preview capture without adding a history row', async () => {
+  it('cancels capture without adding a history row', async () => {
     const api = createMockApi();
     await api.setPreferences({ consentAccepted: true });
     const cancel = vi.spyOn(api, 'cancelAudio');
@@ -432,7 +447,8 @@ describe('recording workspace with shared mocks', () => {
     await screen.findByText('Idle — ready for a new lecture');
     expect(lastCapture.cancel).toHaveBeenCalledOnce();
     expect(lastCapture.stop).not.toHaveBeenCalled();
-    expect(cancel).not.toHaveBeenCalled();
+    // The partial file is discarded and never becomes a recording.
+    await waitFor(() => expect(cancel).toHaveBeenCalledOnce());
     expect(unwrap(await api.listRecordings())).toEqual([]);
   });
 
@@ -450,45 +466,54 @@ describe('recording workspace with shared mocks', () => {
     expect(lastCapture.cancel).toHaveBeenCalledOnce();
   });
 
-  it('keeps preview audio in memory without persistence, recording updates, or deletion', async () => {
+  it('stores preview recordings through the audio API, beside the sample', async () => {
     const api = createPreviewApi();
     await api.setPreferences({ consentAccepted: true });
-    const calls = [
-      vi.spyOn(api, 'beginAudio'),
-      vi.spyOn(api, 'appendAudio'),
-      vi.spyOn(api, 'finalizeAudio'),
-      vi.spyOn(api, 'cancelAudio'),
-      vi.spyOn(api, 'updateRecording'),
-      vi.spyOn(api, 'deleteRecording'),
-    ];
-    const access = vi.spyOn(api, 'requestMicrophoneAccess');
+    const begin = vi.spyOn(api, 'beginAudio');
+    const append = vi.spyOn(api, 'appendAudio');
+    const finalize = vi.spyOn(api, 'finalizeAudio');
+    const update = vi.spyOn(api, 'updateRecording');
+    const remove = vi.spyOn(api, 'deleteRecording');
     render(<RecordingWorkspace api={api} preview />);
     await screen.findByText('Recording consent accepted');
     fireEvent.click(screen.getByRole('button', { name: 'Start recording' }));
-    await screen.findByRole('button', { name: 'Stop recording' });
-    fireEvent.click(screen.getByRole('button', { name: 'Stop recording' }));
+    fireEvent.click(
+      await screen.findByRole('button', { name: 'Stop recording' }),
+    );
     await screen.findByText('Hello class.');
+    expect(begin).toHaveBeenCalledOnce();
+    expect(append).toHaveBeenCalledWith(expect.objectContaining({ seq: 0 }));
+    expect(finalize).toHaveBeenCalledWith(
+      expect.objectContaining({ chunkCount: 1, title: 'Untitled lecture' }),
+    );
+    // Only the transcript is written back; nothing is deleted.
+    expect(update).toHaveBeenCalledOnce();
+    expect(remove).not.toHaveBeenCalled();
     expect(screen.queryByRole('button', { name: /Delete lecture/ })).toBeNull();
-    for (const call of calls) expect(call).not.toHaveBeenCalled();
-    expect(access).toHaveBeenCalledOnce();
-    expect(unwrap(await api.listRecordings())).toHaveLength(1);
+    expect(unwrap(await api.listRecordings())).toHaveLength(2);
   });
 
-  it('does not create synthetic recordings in the real storage integration', async () => {
+  it('records through the real API once #4 provides it', async () => {
     const api = createMockApi();
     await api.setPreferences({ consentAccepted: true });
-    const begin = vi.spyOn(api, 'beginAudio');
     render(<RecordingWorkspace api={api} preview={false} />);
     await screen.findByText('Recording consent accepted');
+    expect(screen.queryByText(/sample data/)).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Start recording' }));
+    fireEvent.click(
+      await screen.findByRole('button', { name: 'Stop recording' }),
+    );
+    await screen.findByText('Hello class.');
+    const [stored] = unwrap(await api.listRecordings());
+    expect(unwrap(await api.getRecording(stored.id))).toMatchObject({
+      status: 'ready',
+      transcript: 'Hello class.',
+      revision: 1,
+      audio: { mimeType: 'audio/webm;codecs=opus', byteLength: 5 },
+    });
     expect(
-      (
-        screen.getByRole('button', {
-          name: 'Recording coming in #3',
-        }) as HTMLButtonElement
-      ).disabled,
-    ).toBe(true);
-    expect(begin).not.toHaveBeenCalled();
-    expect(whisper.transcribe).not.toHaveBeenCalled();
+      screen.getByLabelText('Play recording of Untitled lecture'),
+    ).toBeTruthy();
   });
 
   it('lets users leave a real processing recording without mutating it', async () => {
@@ -944,5 +969,101 @@ describe('live captions', () => {
         listener({ loaded: 30, total: 100 });
     });
     expect(screen.getByText('Live · loading speech model 30%')).toBeTruthy();
+  });
+});
+
+describe('saving recordings', () => {
+  async function renderReady() {
+    const api = createMockApi();
+    await api.setPreferences({ consentAccepted: true });
+    render(<RecordingWorkspace api={api} preview={false} />);
+    await screen.findByText('Recording consent accepted');
+    return api;
+  }
+  const record = async () => {
+    fireEvent.click(screen.getByRole('button', { name: 'Start recording' }));
+    await screen.findByText('Recording — microphone in use');
+  };
+
+  it('stops recording when storage rejects a chunk', async () => {
+    const api = await renderReady();
+    vi.spyOn(api, 'appendAudio').mockResolvedValue(
+      fail('STORAGE_FAILED', 'Disk full'),
+    );
+    const cancel = vi.spyOn(api, 'cancelAudio');
+    await record();
+    act(() => lastCapture.options.onChunk?.(new Blob(['audio'])));
+    expect((await screen.findByRole('alert')).textContent).toContain(
+      'The recording could not be saved. Disk full',
+    );
+    await screen.findByText('Idle — ready for a new lecture');
+    expect(lastCapture.cancel).toHaveBeenCalled();
+    await waitFor(() => expect(cancel).toHaveBeenCalled());
+    expect(unwrap(await api.listRecordings())).toEqual([]);
+  });
+
+  it('reports a failed finalize without adding a history row', async () => {
+    const api = await renderReady();
+    vi.spyOn(api, 'finalizeAudio').mockResolvedValue(
+      fail('STORAGE_FAILED', 'Database locked'),
+    );
+    await record();
+    fireEvent.click(screen.getByRole('button', { name: 'Stop recording' }));
+    expect((await screen.findByRole('alert')).textContent).toContain(
+      'Database locked',
+    );
+    await screen.findByText('Idle — ready for a new lecture');
+    expect(screen.getByText(/No lectures yet/)).toBeTruthy();
+    expect(whisper.transcribe).not.toHaveBeenCalled();
+  });
+
+  it('saves a failed transcription and retries it from storage', async () => {
+    const api = await renderReady();
+    const read = vi.spyOn(api, 'readAudio');
+    whisper.transcribe.mockRejectedValueOnce(
+      new TranscriptionError('inference-failed'),
+    );
+    await record();
+    fireEvent.click(screen.getByRole('button', { name: 'Stop recording' }));
+    await screen.findByRole('button', { name: 'Retry transcription' });
+    const [stored] = unwrap(await api.listRecordings());
+    expect(unwrap(await api.getRecording(stored.id))).toMatchObject({
+      status: 'failed',
+      error: {
+        code: 'INTERNAL',
+        message: 'Transcription failed. Please retry.',
+      },
+    });
+    expect(read).toHaveBeenCalledOnce();
+
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Retry transcription' }),
+    );
+    await screen.findByText('Hello class.');
+    expect(unwrap(await api.getRecording(stored.id))).toMatchObject({
+      status: 'ready',
+      transcript: 'Hello class.',
+      error: null,
+    });
+    // The clip read for the first attempt is reused.
+    expect(read).toHaveBeenCalledOnce();
+  });
+
+  it('reloads and saves again after a revision conflict', async () => {
+    const api = await renderReady();
+    const realUpdate = api.updateRecording.bind(api);
+    const update = vi
+      .spyOn(api, 'updateRecording')
+      .mockResolvedValueOnce(fail('CONFLICT', 'Recording changed'))
+      .mockImplementation(realUpdate);
+    await record();
+    fireEvent.click(screen.getByRole('button', { name: 'Stop recording' }));
+    await screen.findByText('Hello class.');
+    expect(update).toHaveBeenCalledTimes(2);
+    const [stored] = unwrap(await api.listRecordings());
+    expect(unwrap(await api.getRecording(stored.id)).transcript).toBe(
+      'Hello class.',
+    );
+    expect(screen.queryByRole('alert')).toBeNull();
   });
 });

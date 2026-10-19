@@ -17,16 +17,15 @@ main-process or preload code.
 
 Start records from the real microphone (see "Microphone capture" below), and
 Stop transcribes the clip locally (see [transcription.md](transcription.md)).
-The preview never calls recording persistence, task updates or deletion.
-Captured clips stay in memory as object URLs. The sample lecture's transcript
-and tasks are synthetic and read-only. Recordings and clips reset when leaving
-the workspace or reloading. The only preference
-saved by this feature is consent, under `catch-workspace-consent-v1` in the
-preview. With a real `window.api`, preferences and history use the shared API;
-synthetic recording controls are disabled.
+Recordings are saved through the shared audio API in both modes: with a real
+`window.api` (#4) they go to local storage; in the preview the in-memory mock
+API holds them until reload, alongside the read-only sample lecture. The
+preview never deletes recordings or updates tasks. The preview saves consent
+and the live-caption setting under `catch-workspace-consent-v1` and
+`catch-workspace-live-transcript-v1`.
 
-Real recording, SQLite storage, Whisper, task editing, model selection and
-classroom trials belong to their respective issues.
+SQLite storage itself, task editing, model selection and classroom trials
+belong to their respective issues.
 
 ## Consent and layout
 
@@ -74,9 +73,31 @@ audio `media` requests from the app's own origin and deny everything else.
 Electron grants all requests when no handler is set. `forge.config.mts` sets
 `NSMicrophoneUsageDescription` for macOS.
 
-Known limitations: clips are not saved (#3 and #4), and Chromium's
-MediaRecorder WebM output has no duration metadata, so the player shows no
-total length until the clip is saved with a duration.
+### Saving
+
+`AudioUpload` (`src/workspace/audio-upload.ts`) streams each recording:
+`beginAudio` when recording starts, then every MediaRecorder chunk through
+`appendAudio`, one at a time and in order (main rejects a sequence gap), then
+`finalizeAudio` on Stop, which creates the recording with status
+`processing`. Cancel, unmount and a failed start call `cancelAudio`, so no
+recording row is created. If storage rejects a chunk, recording stops and
+an error is shown rather than capturing audio that cannot be saved; a
+recording with no audio is discarded instead of finalized.
+
+After Stop the audio is read back with `readAudio` in ranges of at most
+4 MB, for playback and transcription. The result is saved with
+`updateRecording` at the recording's revision (`ready` with the transcript,
+or `failed` with an error); on `CONFLICT` the recording is reloaded and the
+update applied once more. Retry sets `processing` and transcribes the stored
+audio again. Results are saved even if the workspace closes meanwhile.
+
+Verified against #95's SQLite storage (merged locally, not pushed) on
+October 18, 2026: the stored `.webm` matched the recorded byte length,
+`ffprobe` read it as Opus, the row was `ready` at revision 1 with the
+transcript, and both survived a reload.
+
+Known limitation: Chromium's MediaRecorder WebM output has no duration
+metadata, so the player shows no total length.
 
 ## Review
 

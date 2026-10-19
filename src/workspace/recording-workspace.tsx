@@ -34,9 +34,15 @@ import {
 } from '../audio/segmenter';
 import type { CatchApi } from '../shared/api';
 import {
+  AudioUpload,
+  AudioUploadError,
+  readRecordingAudio,
+} from './audio-upload';
+import {
   defaultPreferences,
   type Recording,
   type RecordingSummary,
+  type RecordingUpdate,
 } from '../shared/contracts';
 import {
   TranscriptionError,
@@ -47,11 +53,14 @@ import { filterSegments } from '../transcription/hallucination';
 import { LiveCaptioner, type LiveState } from '../transcription/live';
 import { getWhisperClient } from '../transcription/whisper-client';
 import { ConsentDialog } from './consent-dialog';
-import { sampleLecture } from './fixtures';
 import { getWorkspaceApi, unwrap } from './preview-api';
 
 type Props = { api?: CatchApi; preview?: boolean };
-type Capture = { startedAt: number; microphone: MicrophoneCapture };
+type Capture = {
+  startedAt: number;
+  microphone: MicrophoneCapture;
+  upload: AudioUpload;
+};
 type Captions = {
   recordingId: string | null;
   state: LiveState;
@@ -91,8 +100,8 @@ export function RecordingWorkspace({ api, preview }: Props) {
   // unmount must reach the live microphone, not a stale closure.
   const captureRef = useRef<Capture | null>(null);
   const [level, setLevel] = useState(0);
-  // Playable clips for this session's recordings, keyed by recording id.
-  // In memory only until #3 persists audio; revoked on unmount.
+  // Playable clips read back from storage for this session's recordings,
+  // keyed by recording id; revoked on unmount.
   const [clips, setClips] = useState<
     Record<string, { url: string; blob: Blob }>
   >({});
@@ -109,10 +118,8 @@ export function RecordingWorkspace({ api, preview }: Props) {
   const [captions, setCaptions] = useState<Captions | null>(null);
   const clipUrls = useRef<string[]>([]);
   const deviceLost = useRef<() => void>(() => {});
+  const uploadFailed = useRef<(error: AudioUploadError) => void>(() => {});
   const mounted = useRef(false);
-  const previewRecordings = useRef(
-    new Map([[sampleLecture.id, sampleLecture]]),
-  );
   const [elapsed, setElapsed] = useState(0);
   const [consent, setConsent] = useState(false);
   const [consentOpen, setConsentOpen] = useState(false);
@@ -222,6 +229,7 @@ export function RecordingWorkspace({ api, preview }: Props) {
   useEffect(
     () => () => {
       captureRef.current?.microphone.cancel();
+      void captureRef.current?.upload.cancel();
       captureRef.current = null;
       captionerRef.current?.cancel();
       captionerRef.current = null;
@@ -257,7 +265,9 @@ export function RecordingWorkspace({ api, preview }: Props) {
       setError(
         caught instanceof MicrophoneError
           ? caught.message
-          : 'The action could not be completed. Please retry.',
+          : caught instanceof AudioUploadError
+            ? `The recording could not be saved. ${caught.message}`
+            : 'The action could not be completed. Please retry.',
       );
     } finally {
       actionLock.current = false;
@@ -267,8 +277,7 @@ export function RecordingWorkspace({ api, preview }: Props) {
 
   const start = () =>
     perform(async () => {
-      if (!client || !loaded || mode !== 'idle' || selected || !isPreview)
-        return;
+      if (!client || !loaded || mode !== 'idle' || selected) return;
       // Recheck the source of truth at the start boundary, not just the button.
       const preferences = unwrap(await client.getPreferences());
       if (!mounted.current) return;
@@ -283,25 +292,43 @@ export function RecordingWorkspace({ api, preview }: Props) {
       if (!mounted.current) return;
       if (!granted) throw new MicrophoneError('permission-denied');
       const captioner = live ? startCaptions() : null;
+      const startedAt = Date.now();
+      // Chunks stream to storage as they are recorded. The upload is created
+      // once the recorder's format is known; anything earlier waits here.
+      let upload: AudioUpload | undefined;
+      const early: Blob[] = [];
       let microphone: MicrophoneCapture;
       try {
         microphone = await startMicrophone({
           onLevel: setLevel,
           onDeviceLost: () => deviceLost.current(),
           onPcm: captioner ? (block) => captioner.push(block) : undefined,
+          onChunk: (chunk) =>
+            upload ? upload.append(chunk) : early.push(chunk),
         });
       } catch (caught) {
         captioner?.cancel();
         setCaptions(null);
         throw caught;
       }
+      upload = new AudioUpload(
+        client,
+        {
+          mimeType: microphone.mimeType,
+          startedAt,
+          timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+        },
+        (failure) => uploadFailed.current(failure),
+      );
+      for (const chunk of early) upload.append(chunk);
       if (!mounted.current) {
         microphone.cancel();
         captioner?.cancel();
+        void upload.cancel();
         return;
       }
       captionerRef.current = captioner;
-      const next = { startedAt: Date.now(), microphone };
+      const next = { startedAt, microphone, upload };
       captureRef.current = next;
       setCapture(next);
       setElapsed(0);
@@ -311,10 +338,10 @@ export function RecordingWorkspace({ api, preview }: Props) {
   const stop = (afterStop?: string) =>
     perform(async () => {
       const current = captureRef.current;
-      if (!current || !isPreview) return;
+      if (!current || !client) return;
       const captioner = captionerRef.current;
       captionerRef.current = null;
-      const clip = await current.microphone.stop();
+      await current.microphone.stop();
       captureRef.current = null;
       // The tail of the live captions, used only if the full pass fails.
       const liveText = captioner
@@ -322,26 +349,21 @@ export function RecordingWorkspace({ api, preview }: Props) {
             .finish()
             .then((segments) => segments.map(({ text }) => text).join(' '))
         : Promise.resolve('');
+      let recording: Recording;
+      try {
+        recording = await current.upload.finish({
+          durationMs: Math.max(0, Date.now() - current.startedAt),
+          title: title.trim(),
+        });
+      } catch (caught) {
+        if (mounted.current) {
+          setCapture(null);
+          setLevel(0);
+          setCaptions(null);
+        }
+        throw caught;
+      }
       if (!mounted.current) return;
-      // Audio stays in memory until #3 persists it.
-      const recording: Recording = {
-        ...sampleLecture,
-        id: crypto.randomUUID(),
-        title: title.trim(),
-        startedAt: current.startedAt,
-        timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
-        durationMs: Math.max(0, Date.now() - current.startedAt),
-        status: 'processing',
-        transcript: '',
-        tasks: [],
-      };
-      const url = URL.createObjectURL(clip.blob);
-      clipUrls.current.push(url);
-      setClips((previous) => ({
-        ...previous,
-        [recording.id]: { url, blob: clip.blob },
-      }));
-      previewRecordings.current.set(recording.id, recording);
       setHistory((previous) => [recording, ...previous]);
       setCapture(null);
       setLevel(0);
@@ -350,10 +372,16 @@ export function RecordingWorkspace({ api, preview }: Props) {
         (previous) => previous && { ...previous, recordingId: recording.id },
       );
       if (afterStop) setError(afterStop);
-      void transcribe(recording, clip.blob, liveText);
+      void transcribe(recording, liveText);
     });
   deviceLost.current = () =>
     void stop(new MicrophoneError('device-lost').message);
+  // Storage rejected a chunk: stop capturing audio that cannot be saved.
+  uploadFailed.current = (failure) => {
+    if (!captureRef.current) return;
+    cancel();
+    setError(`The recording could not be saved. ${failure.message}`);
+  };
 
   // Warms the model so captions are not held up by loading, and reports
   // first-run download progress alongside the captions.
@@ -398,6 +426,7 @@ export function RecordingWorkspace({ api, preview }: Props) {
 
   const cancel = () => {
     captureRef.current?.microphone.cancel();
+    void captureRef.current?.upload.cancel();
     captureRef.current = null;
     captionerRef.current?.cancel();
     captionerRef.current = null;
@@ -408,7 +437,6 @@ export function RecordingWorkspace({ api, preview }: Props) {
   };
 
   const replaceRecording = (recording: Recording) => {
-    previewRecordings.current.set(recording.id, recording);
     setHistory((previous) =>
       previous.map((item) => (item.id === recording.id ? recording : item)),
     );
@@ -417,11 +445,47 @@ export function RecordingWorkspace({ api, preview }: Props) {
     );
   };
 
+  // Playable audio for a stored recording, read back once per session.
+  const loadClip = async (recording: Recording) => {
+    const existing = clips[recording.id];
+    if (existing) return existing.blob;
+    if (!client) throw new Error('Workspace unavailable');
+    const blob = await readRecordingAudio(client, recording);
+    const url = URL.createObjectURL(blob);
+    clipUrls.current.push(url);
+    if (mounted.current)
+      setClips((previous) => ({ ...previous, [recording.id]: { url, blob } }));
+    return blob;
+  };
+
+  // Saves with the revision the update is based on. A CONFLICT means the
+  // recording changed meanwhile: reload it and apply once more.
+  const save = async (
+    recording: Recording,
+    patch: Pick<RecordingUpdate, 'status' | 'transcript' | 'error'>,
+  ): Promise<Recording> => {
+    if (!client) return { ...recording, ...patch };
+    const attempt = (base: Recording) =>
+      client.updateRecording({
+        id: base.id,
+        baseRevision: base.revision,
+        ...patch,
+      });
+    let result = await attempt(recording);
+    if (!result.ok && result.error.code === 'CONFLICT') {
+      const fresh = await client.getRecording(recording.id);
+      if (fresh.ok) result = await attempt(fresh.value);
+    }
+    if (result.ok) return result.value;
+    if (mounted.current)
+      setError(`The transcript could not be saved. ${result.error.message}`);
+    return { ...recording, ...patch };
+  };
+
   // Runs in the background after Stop; the recording shows as processing
   // until the worker answers. Tasks are not extracted yet (#8).
   const transcribe = async (
     recording: Recording,
-    blob: Blob,
     liveText: Promise<string> = Promise.resolve(''),
   ) => {
     const whisper = getWhisperClient();
@@ -433,9 +497,9 @@ export function RecordingWorkspace({ api, preview }: Props) {
           : current,
       ),
     );
-    let next: Recording;
+    let patch: Pick<RecordingUpdate, 'status' | 'transcript' | 'error'>;
     try {
-      const samples = await decodeForWhisper(blob);
+      const samples = await decodeForWhisper(await loadClip(recording));
       // Measured before the samples are transferred to the worker. A clip
       // with no speech skips the model, which would invent text for noise.
       const map = speechMap(samples);
@@ -449,10 +513,10 @@ export function RecordingWorkspace({ api, preview }: Props) {
             .map((segment) => segment.text)
             .join(' ')
         : '';
-      next = {
-        ...recording,
+      patch = {
         status: 'ready',
         transcript: text || (await liveText),
+        error: null,
       };
       if (result)
         setBackends((previous) => ({
@@ -465,9 +529,9 @@ export function RecordingWorkspace({ api, preview }: Props) {
           ? caught.message
           : 'Transcription failed. Please retry.';
       const fallback = await liveText;
-      next = fallback
-        ? { ...recording, status: 'ready', transcript: fallback }
-        : { ...recording, status: 'failed' };
+      patch = fallback
+        ? { status: 'ready', transcript: fallback, error: null }
+        : { status: 'failed', error: { code: 'INTERNAL', message } };
       if (mounted.current)
         setError(
           fallback ? `Showing the live captions instead. ${message}` : message,
@@ -475,30 +539,32 @@ export function RecordingWorkspace({ api, preview }: Props) {
     } finally {
       unsubscribe();
     }
+    // Saved even if the workspace has closed, so the result is not lost.
+    const saved = await save(recording, patch);
     if (!mounted.current) return;
     setTranscribing(null);
     setCaptions((previous) =>
       previous?.recordingId === recording.id ? null : previous,
     );
-    replaceRecording(next);
+    replaceRecording(saved);
   };
 
-  const retryTranscription = () => {
-    const clip = selected && clips[selected.id];
-    if (!selected || !clip || selected.status !== 'failed') return;
-    const recording: Recording = { ...selected, status: 'processing' };
-    setError('');
-    replaceRecording(recording);
-    void transcribe(recording, clip.blob);
-  };
+  const retryTranscription = () =>
+    perform(async () => {
+      if (!selected || selected.status !== 'failed') return;
+      const recording = await save(selected, {
+        status: 'processing',
+        error: null,
+      });
+      if (!mounted.current) return;
+      replaceRecording(recording);
+      void transcribe(recording);
+    });
 
   const selectRecording = (id: string) =>
     perform(async () => {
       if (!client || mode !== 'idle') return;
-      const recording = isPreview
-        ? previewRecordings.current.get(id)
-        : undefined;
-      const result = recording ?? unwrap(await client.getRecording(id));
+      const result = unwrap(await client.getRecording(id));
       if (mounted.current) setSelected(result);
     });
 
@@ -702,31 +768,28 @@ export function RecordingWorkspace({ api, preview }: Props) {
                     New lecture
                   </Button>
                 )}
-                {selected?.status === 'failed' && clips[selected.id] && (
-                  <Button
-                    variant="outline"
-                    className="h-10 px-3"
-                    disabled={busy}
-                    onClick={retryTranscription}
-                  >
-                    <RotateCcw />
-                    Retry transcription
-                  </Button>
-                )}
+                {selected?.status === 'failed' &&
+                  selected.audio.byteLength > 0 && (
+                    <Button
+                      variant="outline"
+                      className="h-10 px-3"
+                      disabled={busy}
+                      onClick={retryTranscription}
+                    >
+                      <RotateCcw />
+                      Retry transcription
+                    </Button>
+                  )}
                 <Button
                   ref={recordButton}
                   className="h-10 px-3.5"
                   disabled={
-                    !loaded ||
-                    busy ||
-                    Boolean(selected) ||
-                    !title.trim() ||
-                    !isPreview
+                    !loaded || busy || Boolean(selected) || !title.trim()
                   }
                   onClick={start}
                 >
                   <Mic />
-                  {isPreview ? 'Start recording' : 'Recording coming in #3'}
+                  Start recording
                 </Button>
               </>
             )}

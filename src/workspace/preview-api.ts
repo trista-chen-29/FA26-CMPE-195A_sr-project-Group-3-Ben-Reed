@@ -25,11 +25,16 @@ export function createPreviewApi(): CatchApi {
     tasks: _tasks,
     ...summary
   } = sampleLecture;
-  // Read-only fixtures; the preview never calls audio or recording mutations.
+  // The sample lecture is a read-only fixture. Recordings made in the preview
+  // go through the same audio API as the real app, held in the mock's memory
+  // until reload.
   return {
     ...mock,
     async listRecordings() {
-      return ok([summary]);
+      const recorded = unwrap(await mock.listRecordings());
+      return ok(
+        [...recorded, summary].sort((a, b) => b.startedAt - a.startedAt),
+      );
     },
     async getRecording(id) {
       return id === sampleLecture.id
