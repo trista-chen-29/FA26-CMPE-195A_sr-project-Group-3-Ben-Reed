@@ -8,11 +8,12 @@ about the design are not evidence that the corresponding feature is complete.
 - The running notebook preview saves sessions, notes, manually managed to-dos,
   and the workspace name in renderer `localStorage` under
   `catch-notebook-v1`.
-- Initial notebook content and `src/workspace/fixtures.ts` are synthetic. No
-  real student audio or lecture content is included in the repository.
-- The merged consent foundation can store an accepted/declined preview choice
-  under `catch-workspace-consent-v1`, but that component is not integrated into
-  the launched notebook yet.
+- Initial notebook content and `src/workspace/fixtures.ts` are synthetic. The
+  default recording workspace displays those in-memory fixtures and simulated
+  recording states; it does not capture audio or run a model.
+- The integrated consent preview stores an accepted/declined choice under
+  `catch-workspace-consent-v1`. No real student audio or lecture content is
+  included in the repository.
 - The current preload is empty. There are no main-process IPC handlers,
   database writes, audio files, model downloads, or Google integrations in the
   running app.
@@ -60,9 +61,12 @@ recorded by #11 and audited by #16.
 ## Network and privacy boundary
 
 The MVP must not send student audio, transcripts, notes, or tasks to a Catch
-server. There is no Catch backend in the current repository. Diagnostic error
-shapes deliberately reject sentences and file paths so future logs cannot
-contain lecture content.
+server. There is no Catch backend in the current repository. The
+`DiagnosticEvent` contract restricts diagnostic event/detail tokens and rejects
+sentence-like or path-like detail. `AppError.message` is only length-bounded,
+so the schema alone cannot prevent private content from being logged.
+Implementations must never put lecture text, task titles, audio, or user paths
+in error messages, and issues #10 and #16 must verify the emitted logs.
 
 Two future network boundaries are intentionally narrow:
 
@@ -81,8 +85,9 @@ Two future network boundaries are intentionally narrow:
   stop, cancel, failure, and application exit.
 - Exported copies are outside recording deletion and must be deleted separately.
 
-Issue #2 owns the first-run disclosure/workspace integration, and issue #86
-tracks the broader privacy-policy and lecture-recording-consent language.
+Issue #2 tracks the first-run disclosure/workspace acceptance criteria; its
+preview is integrated in the current app. Issue #86 tracks the broader
+privacy-policy and lecture-recording-consent language.
 
 ## Evidence-based limitations
 

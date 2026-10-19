@@ -5,23 +5,29 @@ instructor, meeting, name, or deadline for the course demo.
 
 ## Current rebuild walkthrough
 
-The current app can demonstrate the rebuilt notebook interface:
+The current app can demonstrate the integrated recording preview and rebuilt
+notebook interface:
 
 ![Current Catch rebuild walkthrough](demo/current-workspace.gif)
 
-1. Run `npm start` and open **My notebook**.
-2. Point out that the visible lecture cards are labeled sample content.
-3. Search for `algorithms` and filter by course.
-4. Open **Introduction to algorithms**, edit the title or notes, and export the
-   note as a text file.
-5. Return to the session list, create a synthetic session, and explain that
-   recording/transcription are marked **Coming soon**.
+1. Run `npm start`. Catch opens the **Recording workspace** with sample data.
+2. Open **Review recording consent** if the first-run dialog is not already
+   visible. Explain the local-first disclosure, accept it, and point out that
+   this does not request microphone access.
+3. Start and stop the preview recording to show the simulated controls. Explain
+   that no microphone, audio file, or transcription model is used.
+4. Select **Introduction to algorithms** in History and review its synthetic
+   transcript and tasks.
+5. Open **My notebook**, search for `algorithms`, filter by course, open the
+   sample session, edit its notes, and export the note as a text file.
 6. Open **To-dos**, add a synthetic task, and mark it complete.
 7. Open **Settings**, change the workspace name, restart, and show that the
-   notebook preview persists in local storage.
+   notebook preview and consent choice persist in local storage.
 
 Current screenshots:
 
+- [Recording consent](screenshots/recording-consent.jpg)
+- [Recording workspace](screenshots/recording-workspace.jpg)
 - [Notebook dashboard](screenshots/notebook-dashboard.jpg)
 - [Editable session](screenshots/session-editor.jpg)
 - [To-do list](screenshots/todo-list.jpg)
@@ -60,7 +66,8 @@ Target length: about three minutes after the owning features are integrated.
 
 ## Completion status
 
-- Consent/workspace integration: issue #2
+- Recording workspace and consent preview: integrated on `main`; issue #2
+  remains the tracking issue until its acceptance evidence is approved
 - Recording and bounded audio persistence: issue #3
 - SQLite, local files, preferences, and IPC: issue #4
 - Local Whisper, cache, and long-lecture inference: issue #5
@@ -72,5 +79,6 @@ Target length: about three minutes after the owning features are integrated.
 - Installers and three-OS smoke tests: issue #14
 
 Until those dependencies are merged and verified, issue #15 should use
-`Part of #15`, not `Closes #15`. Refresh the screenshots and record the full
-sequence above when the integrated behavior is available.
+`Part of #15`, not `Closes #15`. The current screenshots cover the integrated
+preview; recapture the full sequence above when the pilot behavior is
+available.

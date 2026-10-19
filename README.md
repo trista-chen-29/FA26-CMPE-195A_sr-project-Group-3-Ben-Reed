@@ -29,18 +29,22 @@ authoritative course source.
 Catch is a privacy-first Electron desktop application that is being built to
 record a lecture with explicit consent, transcribe it on the student's device,
 and turn the transcript into an editable, saved to-do list. The current rebuild
-contains the notebook interface, shared typed contracts, automated checks, and
-the first-run consent foundation; recording, durable storage, local Whisper,
-task extraction, playback/deletion, and installable releases remain tracked in
-their linked issues.
+contains an integrated recording-workspace preview and consent disclosure, the
+notebook interface, shared typed contracts, and automated checks. The preview
+uses synthetic in-memory lecture data; real recording, durable storage, local
+Whisper, task extraction, playback/deletion, and installable releases remain
+tracked in their linked issues.
 
 ### Key Features
 
 - **Notebook workspace (available):** create and search sessions, edit and
   export notes, manage to-dos, and personalize the workspace. Preview data is
   synthetic and notebook changes are saved in renderer `localStorage`.
-- **Consent foundation (in progress in [#2](https://github.com/SJSU-CMPE-195/FA26-CMPE-195A_sr-project-Group-3-Ben-Reed/issues/2)):** explains microphone use, local-first storage, the planned model download,
-  and the unavailable deletion control before a recording begins.
+- **Recording workspace and consent preview (available):** the default view
+  explains microphone use, local-first storage, the planned model download,
+  and the unavailable deletion control. It can simulate recording states and
+  display synthetic transcript, task, and history fixtures without using a
+  microphone or model. Only the consent choice is persisted.
 - **Typed desktop boundary (contracts available):** zod schemas and a narrow
   `CatchApi` define the future preload/IPC boundary. The actual bridge, SQLite,
   and audio-file storage belong to [#4](https://github.com/SJSU-CMPE-195/FA26-CMPE-195A_sr-project-Group-3-Ben-Reed/issues/4).
@@ -54,8 +58,8 @@ their linked issues.
 ## Demo
 
 See the [current demo guide](docs/demo.md) for a synthetic-data walkthrough of
-the rebuilt notebook and the exact script for the final pilot demo. The guide
-labels every step that is waiting on another open issue.
+the recording preview and rebuilt notebook, plus the exact script for the final
+pilot demo. The guide labels every step that is waiting on another open issue.
 
 ![Current Catch rebuild walkthrough](docs/demo/current-workspace.gif)
 
@@ -66,14 +70,18 @@ labels every step that is waiting on another open issue.
 
 ## Screenshots
 
-| Feature          | Screenshot                                                     |
-| ---------------- | -------------------------------------------------------------- |
-| Notebook         | ![Notebook dashboard](docs/screenshots/notebook-dashboard.jpg) |
-| Editable session | ![Editable session](docs/screenshots/session-editor.jpg)       |
-| To-do list       | ![To-do list](docs/screenshots/todo-list.jpg)                  |
+| Feature             | Screenshot                                                       |
+| ------------------- | ---------------------------------------------------------------- |
+| Recording consent   | ![Recording consent](docs/screenshots/recording-consent.jpg)     |
+| Recording workspace | ![Recording workspace](docs/screenshots/recording-workspace.jpg) |
+| Notebook            | ![Notebook dashboard](docs/screenshots/notebook-dashboard.jpg)   |
+| Editable session    | ![Editable session](docs/screenshots/session-editor.jpg)         |
+| To-do list          | ![To-do list](docs/screenshots/todo-list.jpg)                    |
 
-The screenshots show the current rebuild with synthetic sample content. They
-will be refreshed when the recording workspace is merged and integrated.
+These screenshots were captured from the integrated rebuild on October 18,
+2026, using the synthetic workspace name `Demo student` and sample lecture
+content. The recording controls are a preview; they do not access a microphone
+or run a transcription model.
 
 ---
 
@@ -100,6 +108,9 @@ the approved pilot direction owned by open issues.
 ```mermaid
 flowchart LR
   MIC[Microphone after consent] -. issue 3 .-> UI[React renderer]
+  UI --> WORKSPACE[Recording workspace preview]
+  WORKSPACE --> CONSENT[(Consent choice in localStorage)]
+  WORKSPACE --> FIXTURES[In-memory sample transcript, tasks, and history]
   UI --> NOTEBOOK[Notebook workspace]
   NOTEBOOK --> LS[(localStorage preview)]
   UI -. typed window.api / issue 4 .-> PRELOAD[Preload bridge]
@@ -214,7 +225,7 @@ every input and resolve to `Result<T>` rather than throwing across IPC.
 ├── .github/workflows/ci.yml    # Tests, typecheck, and host packaging in CI
 ├── docs/                       # Installation, architecture, privacy, and demo evidence
 ├── src/
-│   ├── app.tsx                 # Current notebook renderer
+│   ├── app.tsx                 # Current workspace and notebook renderer
 │   ├── components/ui/          # Shared React UI primitives
 │   ├── main.ts                 # Electron lifecycle and window creation
 │   ├── preload.ts              # Future narrow renderer bridge

@@ -10,9 +10,12 @@ the diagram to Electron's renderer, preload, and main-process trust boundaries.
 
 ```mermaid
 flowchart LR
-  USER[Student] --> UI[React notebook UI]
-  UI --> LS[(Renderer localStorage)]
-  UI --> FIX[In-memory synthetic fixtures]
+  USER[Student] --> UI[React renderer]
+  UI --> WORKSPACE[Recording workspace preview]
+  WORKSPACE --> CONSENT[(Consent choice in localStorage)]
+  WORKSPACE --> FIX[In-memory synthetic transcript, tasks, and history]
+  UI --> NOTEBOOK[Notebook workspace]
+  NOTEBOOK --> LS[(Notebook localStorage)]
   CONTRACTS[Zod contracts + CatchApi] --> MOCK[Mock API used by tests/previews]
   MOCK --> FIX
   MAIN[Electron main] --> WINDOW[BrowserWindow lifecycle]
@@ -23,15 +26,20 @@ flowchart LR
 
 What exists today:
 
-- `src/app.tsx` implements the notebook, editable notes, search/filtering,
-  manually managed to-dos, and settings.
+- `src/app.tsx` provides navigation and opens the integrated recording
+  workspace by default. It also implements the notebook, editable notes,
+  search/filtering, manually managed to-dos, and settings.
 - Notebook data is saved under `catch-notebook-v1` in renderer
   `localStorage`; initial content is synthetic and visibly identified.
+- The recording workspace simulates recording states and displays synthetic
+  transcript, task, and history fixtures. Those fixtures and simulated states
+  remain in memory; only the consent choice is saved under
+  `catch-workspace-consent-v1`.
 - `src/shared/contracts.ts` and `src/shared/api.ts` define the data and channel
   contract. `src/shared/mock-api.ts` provides an in-memory implementation for
   tests and previews.
-- `src/workspace/` contains the tested consent-dialog and recording-preview
-  foundation merged from issue #2, but it is not wired into `src/app.tsx` yet.
+- `src/workspace/` contains the tested consent dialog and recording preview
+  integrated from issue #2.
 - `src/preload.ts` is still empty and `src/main.ts` currently owns only window
   lifecycle. There is no SQLite, audio-file, or Whisper implementation in the
   running app.
@@ -112,8 +120,10 @@ issues are listed in [privacy, model, and limitations](privacy-model-and-limitat
 
 - `src/main.ts`: Electron lifecycle now; validated IPC and storage later.
 - `src/preload.ts`: future narrow `window.api` implementation.
-- `src/renderer.tsx` and `src/app.tsx`: renderer entry and notebook UI.
-- `src/workspace/`: issue #2 consent and recording-workspace foundation.
+- `src/renderer.tsx` and `src/app.tsx`: renderer entry, navigation, and
+  notebook UI.
+- `src/workspace/`: integrated issue #2 consent and recording-workspace
+  preview.
 - `src/shared/`: contracts, channel names, result/error shapes, and mock API.
 - `src/components/ui/`: reusable UI primitives.
 - `forge.config.mts`: package makers, Vite entries, and Electron security fuses.
