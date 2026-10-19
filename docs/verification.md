@@ -3,7 +3,46 @@
 This log records commands that were actually run for issue #15. It does not
 turn mocked or packaging checks into product-feature evidence.
 
-## October 17, 2026 - documentation baseline
+## October 18, 2026 - post-integration documentation refresh
+
+Environment:
+
+- macOS 26.6.2
+- arm64
+- Node.js 24.13.0
+- npm 11.6.2
+
+Working-tree checks after rebasing onto the integrated recording workspace:
+
+- `npm run lint`: passed; oxlint and oxfmt reported no errors.
+- `npm test`: passed; 6 test files and 46 tests.
+- `npm run typecheck`: passed.
+- `git diff --check`: passed.
+- `npm run package`: passed for `darwin/arm64`. The first sandboxed attempt
+  failed with `TypeError: fetch failed`; the same command passed after the
+  required Electron artifact download was allowed.
+
+Manual checks:
+
+- `npm start` opened the integrated recording workspace. The first-run consent
+  dialog, simulated recording controls, synthetic transcript/tasks/history,
+  notebook dashboard, session editor, and to-do list rendered.
+- Five screenshots and the animated walkthrough were recaptured from that run
+  with the synthetic workspace name `Demo student`.
+- The preview did not request microphone access, create a recording, or run a
+  transcription model. These checks do not prove real recording behavior.
+
+Fresh-copy validation:
+
+- The current working tree was copied without `.git`, `node_modules`, `.vite`,
+  or `out` into an isolated temporary directory.
+- `npm ci` completed under the pinned Node.js 24.13.0 and npm 11.6.2.
+- `npm run lint`, `npm test` (46 tests), `npm run typecheck`, and
+  `npm run package` all passed in that isolated copy. The sandboxed packaging
+  attempt first failed with `TypeError: fetch failed` and passed after the
+  Electron artifact download was allowed.
+
+## October 17, 2026 - pre-integration documentation baseline
 
 Environment:
 
@@ -15,7 +54,7 @@ Environment:
 Working-tree checks:
 
 - `npm run lint`: passed; oxlint and oxfmt reported no errors.
-- `npm test`: passed; 5 test files and 21 tests.
+- `npm test`: passed at that commit; 5 test files and 21 tests.
 - `npm run typecheck`: passed.
 - `npm run package`: passed for `darwin/arm64`.
 - `npm run make`: passed and created
@@ -25,8 +64,8 @@ Manual checks:
 
 - `npm start` opened the Electron notebook. The synthetic dashboard, editable
   session, disabled recording area, transcript placeholder, and to-do view all
-  rendered. The three current screenshots and animated walkthrough were
-  captured from that run.
+  rendered. The original three notebook screenshots and animated walkthrough
+  were captured from that run.
 - The packaged app launched from the generated `.app` bundle and rendered the
   notebook from its packaged `app.asar` resources.
 - `codesign -dv --verbose=4` reported an ad-hoc signature and no team
@@ -39,7 +78,7 @@ Fresh-copy validation:
 - A local clean clone was overlaid only with this branch's documentation/media
   changes, with no copied `node_modules` or `out` directory.
 - `npm ci` completed using the pinned Node.js 24.13.0 and npm 11.6.2.
-- `npm run lint`, `npm test` (21 tests), `npm run typecheck`, and
+- `npm run lint`, `npm test` (21 tests at that commit), `npm run typecheck`, and
   `npm run package` all passed in that isolated copy.
 
 Dependency-audit observation:
