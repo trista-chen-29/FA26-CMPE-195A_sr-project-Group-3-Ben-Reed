@@ -1,9 +1,11 @@
 import { app, BrowserWindow } from 'electron';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import started from 'electron-squirrel-startup';
 
 import { registerIpc } from './main/ipc';
 import { acquireSingleInstanceLock } from './main/lifecycle';
+import { isTrustedRendererUrl } from './main/security';
 import { CatchStore } from './main/storage/store';
 
 // Handle creating/removing shortcuts on Windows when installing/uninstalling.
@@ -12,6 +14,13 @@ if (started) {
 }
 
 const isPrimaryInstance = acquireSingleInstanceLock(app);
+
+const rendererFile = path.join(
+  __dirname,
+  `../renderer/${MAIN_WINDOW_VITE_NAME}/index.html`,
+);
+const rendererEntryUrl =
+  MAIN_WINDOW_VITE_DEV_SERVER_URL ?? pathToFileURL(rendererFile).toString();
 
 const createWindow = () => {
   // Create the browser window.
@@ -32,18 +41,14 @@ const createWindow = () => {
 
   mainWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   mainWindow.webContents.on('will-navigate', (event, url) => {
-    const permitted =
-      url.startsWith('file:') || url.startsWith('http://localhost:');
-    if (!permitted) event.preventDefault();
+    if (!isTrustedRendererUrl(url, rendererEntryUrl)) event.preventDefault();
   });
 
   // and load the index.html of the app.
   if (MAIN_WINDOW_VITE_DEV_SERVER_URL) {
     mainWindow.loadURL(MAIN_WINDOW_VITE_DEV_SERVER_URL);
   } else {
-    mainWindow.loadFile(
-      path.join(__dirname, `../renderer/${MAIN_WINDOW_VITE_NAME}/index.html`),
-    );
+    mainWindow.loadFile(rendererFile);
   }
 };
 
@@ -53,7 +58,7 @@ const createWindow = () => {
 if (!started && isPrimaryInstance) {
   app.whenReady().then(async () => {
     const store = await CatchStore.open(app.getPath('userData'));
-    registerIpc(store);
+    registerIpc(store, rendererEntryUrl);
     createWindow();
 
     // On OS X it's common to re-create a window in the app when the

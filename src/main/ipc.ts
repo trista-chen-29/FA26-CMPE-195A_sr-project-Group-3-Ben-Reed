@@ -24,14 +24,19 @@ import {
   type Result,
 } from '../shared/contracts';
 import { CatchStore, StorageError } from './storage/store';
+import { isTrustedRendererUrl } from './security';
 
-function isTrustedSender(event: IpcMainInvokeEvent): boolean {
+function isTrustedSender(
+  event: IpcMainInvokeEvent,
+  rendererEntryUrl: string,
+): boolean {
   const window = BrowserWindow.fromWebContents(event.sender);
+  const frame = event.senderFrame;
   return (
     window !== null &&
-    event.senderFrame === event.sender.mainFrame &&
-    (event.senderFrame.url.startsWith('file:') ||
-      event.senderFrame.url.startsWith('http://localhost:'))
+    frame !== null &&
+    frame === event.sender.mainFrame &&
+    isTrustedRendererUrl(frame.url, rendererEntryUrl)
   );
 }
 
@@ -43,12 +48,13 @@ function errorResult(error: unknown): Result<never> {
 function protectedHandler<TInput, TOutput>(
   schema: { safeParse(input: unknown): { success: boolean } },
   handler: (input: TInput) => Promise<TOutput>,
+  rendererEntryUrl: string,
 ) {
   return async (
     event: IpcMainInvokeEvent,
     input: unknown,
   ): Promise<Result<TOutput>> => {
-    if (!isTrustedSender(event))
+    if (!isTrustedSender(event, rendererEntryUrl))
       return fail('INVALID_INPUT', 'Untrusted request.');
     const valid = parse(schema as never, input);
     if (!valid.ok) return valid;
@@ -60,9 +66,12 @@ function protectedHandler<TInput, TOutput>(
   };
 }
 
-function protectedRead<TOutput>(handler: () => Promise<TOutput>) {
+function protectedRead<TOutput>(
+  handler: () => Promise<TOutput>,
+  rendererEntryUrl: string,
+) {
   return async (event: IpcMainInvokeEvent): Promise<Result<TOutput>> => {
-    if (!isTrustedSender(event))
+    if (!isTrustedSender(event, rendererEntryUrl))
       return fail('INVALID_INPUT', 'Untrusted request.');
     try {
       return ok(await handler());
@@ -72,19 +81,23 @@ function protectedRead<TOutput>(handler: () => Promise<TOutput>) {
   };
 }
 
-export function registerIpc(store: CatchStore): void {
+export function registerIpc(store: CatchStore, rendererEntryUrl: string): void {
   ipcMain.handle(
     channels.listRecordings,
-    protectedRead(() => store.listRecordings()),
+    protectedRead(() => store.listRecordings(), rendererEntryUrl),
   );
   ipcMain.handle(
     channels.getRecording,
-    protectedHandler(Id, async (id: string) => {
-      const recording = await store.getRecording(id);
-      if (!recording)
-        throw new StorageError('NOT_FOUND', 'Recording not found.');
-      return recording;
-    }),
+    protectedHandler(
+      Id,
+      async (id: string) => {
+        const recording = await store.getRecording(id);
+        if (!recording)
+          throw new StorageError('NOT_FOUND', 'Recording not found.');
+        return recording;
+      },
+      rendererEntryUrl,
+    ),
   );
   ipcMain.handle(
     channels.updateRecording,
@@ -92,11 +105,16 @@ export function registerIpc(store: CatchStore): void {
       RecordingUpdate,
       (input: Parameters<CatchStore['updateRecording']>[0]) =>
         store.updateRecording(input),
+      rendererEntryUrl,
     ),
   );
   ipcMain.handle(
     channels.deleteRecording,
-    protectedHandler(Id, (id: string) => store.deleteRecording(id)),
+    protectedHandler(
+      Id,
+      (id: string) => store.deleteRecording(id),
+      rendererEntryUrl,
+    ),
   );
 
   ipcMain.handle(
@@ -105,6 +123,7 @@ export function registerIpc(store: CatchStore): void {
       AudioBegin,
       (input: Parameters<CatchStore['beginAudio']>[0]) =>
         store.beginAudio(input),
+      rendererEntryUrl,
     ),
   );
   ipcMain.handle(
@@ -113,6 +132,7 @@ export function registerIpc(store: CatchStore): void {
       AudioAppend,
       (input: Parameters<CatchStore['appendAudio']>[0]) =>
         store.appendAudio(input),
+      rendererEntryUrl,
     ),
   );
   ipcMain.handle(
@@ -121,6 +141,7 @@ export function registerIpc(store: CatchStore): void {
       AudioFinalize,
       (input: Parameters<CatchStore['finalizeAudio']>[0]) =>
         store.finalizeAudio(input),
+      rendererEntryUrl,
     ),
   );
   ipcMain.handle(
@@ -132,6 +153,7 @@ export function registerIpc(store: CatchStore): void {
           ? { recordingId: string }
           : never,
       ) => store.cancelAudio(input.recordingId),
+      rendererEntryUrl,
     ),
   );
   ipcMain.handle(
@@ -139,12 +161,13 @@ export function registerIpc(store: CatchStore): void {
     protectedHandler(
       AudioRead,
       (input: Parameters<CatchStore['readAudio']>[0]) => store.readAudio(input),
+      rendererEntryUrl,
     ),
   );
 
   ipcMain.handle(
     channels.getPreferences,
-    protectedRead(() => store.getPreferences()),
+    protectedRead(() => store.getPreferences(), rendererEntryUrl),
   );
   ipcMain.handle(
     channels.setPreferences,
@@ -152,11 +175,12 @@ export function registerIpc(store: CatchStore): void {
       PreferencesPatch,
       (patch: Parameters<CatchStore['setPreferences']>[0]) =>
         store.setPreferences(patch),
+      rendererEntryUrl,
     ),
   );
   ipcMain.handle(
     channels.getStorageInfo,
-    protectedRead(async () => store.storageInfo()),
+    protectedRead(async () => store.storageInfo(), rendererEntryUrl),
   );
   ipcMain.handle(
     channels.revealStorage,
@@ -167,6 +191,7 @@ export function registerIpc(store: CatchStore): void {
         if (target === 'recordings') await shell.openPath(paths.recordings);
         else shell.showItemInFolder(paths[target]);
       },
+      rendererEntryUrl,
     ),
   );
   ipcMain.handle(
@@ -177,11 +202,11 @@ export function registerIpc(store: CatchStore): void {
       if (status === 'granted') return true;
       if (status === 'denied' || status === 'restricted') return false;
       return systemPreferences.askForMediaAccess('microphone');
-    }),
+    }, rendererEntryUrl),
   );
 
   ipcMain.on(channels.logDiagnostic, (event, input: unknown) => {
-    if (!isTrustedSender(event as IpcMainInvokeEvent)) return;
+    if (!isTrustedSender(event as IpcMainInvokeEvent, rendererEntryUrl)) return;
     // #10 owns durable, sanitized diagnostic storage. Validate its eventual
     // renderer event boundary now rather than accepting arbitrary data later.
     parse(DiagnosticEvent, input);
