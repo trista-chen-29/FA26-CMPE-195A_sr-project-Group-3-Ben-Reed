@@ -29,25 +29,31 @@ the Hugging Face Hub.
 
 ## Backend and precision
 
-| Condition                         | Backend | Encoder | Decoder | Download |
-| --------------------------------- | ------- | ------- | ------- | -------- |
-| WebGPU adapter with `shader-f16`  | WebGPU  | fp16    | q4      | ~165 MB  |
-| WebGPU adapter without it         | WebGPU  | fp32    | q4      | ~206 MB  |
-| No adapter, or a fallback adapter | WASM    | q8      | q8      | ~77 MB   |
-| Intel adapter (any OS)            | WASM    | q8      | q8      | ~77 MB   |
+| Condition                         | Encoder       | Decoder    | Download |
+| --------------------------------- | ------------- | ---------- | -------- |
+| WebGPU adapter with `shader-f16`  | WebGPU, fp16  | WebGPU, q4 | ~165 MB  |
+| WebGPU adapter without it         | WebGPU, fp32  | WebGPU, q4 | ~206 MB  |
+| Intel adapter (any OS)            | WebGPU, fp16¹ | WASM, q8   | ~95 MB   |
+| No adapter, or a fallback adapter | WASM, q8      | WASM, q8   | ~77 MB   |
+
+¹ fp32 (~136 MB) without `shader-f16`.
 
 Whisper's encoder is sensitive to quantization, so WebGPU never uses q8 for it.
 Fallback adapters (SwiftShader) run on the CPU and are rejected.
 
-Intel GPUs are denied WebGPU (`deniedVendors` in `whisper-engine.ts`). On an
-Iris Xe laptop (Fedora 44, Mesa 26.2.4), ONNX Runtime WebGPU returned
-near-empty or garbled text for every slice, while WASM on the same audio was
-correct. Precision (fp16/fp32 encoder, q4/q8/fp32 decoder), graph
-optimizations, hiding the `subgroups` feature and ONNX Runtime 1.30 vs the
-1.31 nightly made no difference. This matches
+On Intel GPUs the decoder runs on WASM (`wasmDecoderVendors` in
+`whisper-engine.ts`). On an Iris Xe laptop (Fedora 44, Mesa 26.2.4), ONNX
+Runtime's WebGPU decoder returned near-empty or garbled text that changed from
+run to run, while the WebGPU encoder was correct. Precision, graph
+optimizations, hiding the `subgroups` feature or the Intel vendor, Dawn Vulkan
+toggles, dispatch batching, buffer cache modes and ONNX Runtime 1.30 vs the
+1.31 nightly made no difference; moving any one of several op types to the CPU
+fixed it, which points to a GPU synchronization or buffer-lifetime bug rather
+than one kernel. It matches
 [onnxruntime#24442](https://github.com/microsoft/onnxruntime/issues/24442)
-(wrong WebGPU results in Electron on Intel). WASM is correct but slow there:
-live captions run ~7 s behind on an i7-1165G7. AMD GPUs are unaffected.
+(wrong WebGPU results in Electron on Intel). The split transcribes a 4–15 s
+slice in 0.8–1.9 s there, against 3–4 s on WASM alone. AMD GPUs are
+unaffected.
 
 On Linux, `main.ts` adds `--enable-unsafe-webgpu` and
 `--enable-features=Vulkan`. Without both, Chromium offers no adapter or only

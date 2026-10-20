@@ -96,7 +96,11 @@ beforeEach(() => {
     .mockResolvedValue(whisperResult('Hello class.'));
   whisper.load
     .mockReset()
-    .mockResolvedValue({ backend: 'webgpu', encoder: 'fp16' });
+    .mockResolvedValue({
+      backend: 'webgpu',
+      encoder: 'fp16',
+      decoder: 'webgpu',
+    });
   whisper.listeners.clear();
   whisper.onProgress.mockReset().mockImplementation((listener) => {
     whisper.listeners.add(listener);

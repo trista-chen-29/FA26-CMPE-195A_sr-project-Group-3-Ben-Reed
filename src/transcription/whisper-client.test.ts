@@ -44,9 +44,22 @@ it('creates the worker lazily and shares one load', async () => {
   const first = client.load();
   const second = client.load();
   expect(worker().sent).toEqual([{ type: 'load' }]);
-  worker().reply({ type: 'loaded', backend: 'webgpu', encoder: 'fp16' });
-  expect(await first).toEqual({ backend: 'webgpu', encoder: 'fp16' });
-  expect(await second).toEqual({ backend: 'webgpu', encoder: 'fp16' });
+  worker().reply({
+    type: 'loaded',
+    backend: 'webgpu',
+    encoder: 'fp16',
+    decoder: 'webgpu',
+  });
+  expect(await first).toEqual({
+    backend: 'webgpu',
+    encoder: 'fp16',
+    decoder: 'webgpu',
+  });
+  expect(await second).toEqual({
+    backend: 'webgpu',
+    encoder: 'fp16',
+    decoder: 'webgpu',
+  });
 });
 
 it('retries loading after a failure', async () => {
@@ -56,7 +69,12 @@ it('retries loading after a failure', async () => {
   await expect(failed).rejects.toMatchObject({ code: 'download-failed' });
   const retried = client.load();
   expect(worker().sent).toEqual([{ type: 'load' }, { type: 'load' }]);
-  worker().reply({ type: 'loaded', backend: 'wasm', encoder: 'q8' });
+  worker().reply({
+    type: 'loaded',
+    backend: 'wasm',
+    encoder: 'q8',
+    decoder: 'wasm',
+  });
   expect(await retried).toMatchObject({ backend: 'wasm' });
 });
 

@@ -33,6 +33,7 @@ it('uses WebGPU with an fp16 encoder when the adapter supports shader-f16', asyn
   expect(await createWhisperEngine(d).load(noProgress)).toEqual({
     backend: 'webgpu',
     encoder: 'fp16',
+    decoder: 'webgpu',
   });
   expect(d.createPipeline).toHaveBeenCalledWith(
     'webgpu',
@@ -52,6 +53,7 @@ it('keeps the encoder at fp32 without shader-f16', async () => {
   expect(await createWhisperEngine(d).load(noProgress)).toEqual({
     backend: 'webgpu',
     encoder: 'fp32',
+    decoder: 'webgpu',
   });
 });
 
@@ -66,15 +68,6 @@ it.each([
     }),
   ],
   [
-    // WebGPU returns wrong text on Intel GPUs (onnxruntime#24442).
-    'an Intel adapter',
-    async () => ({
-      isFallbackAdapter: false,
-      features: new Set(['shader-f16']),
-      vendor: 'intel',
-    }),
-  ],
-  [
     'an adapter request that throws',
     async () => {
       throw new Error('GPU process crashed');
@@ -85,9 +78,50 @@ it.each([
   expect(await createWhisperEngine(d).load(noProgress)).toEqual({
     backend: 'wasm',
     encoder: 'q8',
+    decoder: 'wasm',
   });
   expect(d.createPipeline).toHaveBeenCalledOnce();
   expect(d.createPipeline).toHaveBeenCalledWith('wasm', 'q8', noProgress);
+});
+
+it('runs the decoder on WASM on Intel GPUs, keeping the encoder on WebGPU', async () => {
+  // The WebGPU decoder returns wrong text on Intel (onnxruntime#24442).
+  const d = deps({
+    requestAdapter: async () => ({
+      isFallbackAdapter: false,
+      features: new Set(['shader-f16']),
+      vendor: 'intel',
+    }),
+  });
+  expect(await createWhisperEngine(d).load(noProgress)).toEqual({
+    backend: 'webgpu',
+    encoder: 'fp16',
+    decoder: 'wasm',
+  });
+  expect(d.createPipeline).toHaveBeenCalledWith(
+    { encoder_model: 'webgpu', decoder_model_merged: 'wasm' },
+    { encoder_model: 'fp16', decoder_model_merged: 'q8' },
+    noProgress,
+  );
+});
+
+it('falls back to WASM when the Intel split cannot start', async () => {
+  const d = deps({
+    requestAdapter: async () => ({
+      isFallbackAdapter: false,
+      features: new Set(),
+      vendor: 'intel',
+    }),
+  });
+  vi.mocked(d.createPipeline).mockRejectedValueOnce(
+    new Error('Unsupported shader'),
+  );
+  expect(await createWhisperEngine(d).load(noProgress)).toEqual({
+    backend: 'wasm',
+    encoder: 'q8',
+    decoder: 'wasm',
+  });
+  expect(d.createPipeline).toHaveBeenLastCalledWith('wasm', 'q8', noProgress);
 });
 
 it('falls back to WASM when the WebGPU session cannot be created', async () => {

@@ -5,9 +5,13 @@ import type { TranscriptionResult } from '../shared/contracts';
 export type Backend = TranscriptionResult['backend'];
 
 export type LoadInfo = {
+  // Where the encoder runs.
   backend: Backend;
   // Encoder precision; the decoder is q4 on WebGPU and q8 on WASM.
   encoder: 'fp32' | 'fp16' | 'q8';
+  // Where the decoder runs: WASM on GPUs whose WebGPU decoder output is
+  // wrong, even when the encoder uses the GPU.
+  decoder: Backend;
 };
 
 export type LoadProgress = { loaded: number; total: number };

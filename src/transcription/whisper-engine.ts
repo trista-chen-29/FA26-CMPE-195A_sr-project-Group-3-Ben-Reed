@@ -31,9 +31,12 @@ export type Asr = {
 
 export type DType = string | Record<string, string>;
 
+// One backend for the whole model, or one per model file.
+export type Device = Backend | Record<string, Backend>;
+
 export type EngineDeps = {
   createPipeline(
-    device: Backend,
+    device: Device,
     dtype: DType,
     onProgress: (progress: LoadProgress) => void,
   ): Promise<Asr>;
@@ -45,23 +48,30 @@ export type EngineDeps = {
   } | null>;
 };
 
-// ONNX Runtime's WebGPU kernels return wrong results on Intel GPUs in
-// Electron: Whisper produced near-empty or garbled text on Iris Xe with every
-// precision and ORT 1.30 and 1.31 alike (microsoft/onnxruntime#24442). WASM
-// is slower but correct there.
-const deniedVendors = new Set(['intel']);
+// On Intel GPUs in Electron, ONNX Runtime's WebGPU decoder returns
+// near-empty or garbled text (Iris Xe, ORT 1.30 and 1.31; see
+// microsoft/onnxruntime#24442). The encoder is correct there, so only the
+// decoder moves to WASM: about twice as fast as running everything on WASM.
+const wasmDecoderVendors = new Set(['intel']);
+
+type GpuPlan = {
+  encoder: 'fp16' | 'fp32';
+  decoder: Backend;
+};
 
 // Whisper's encoder is very sensitive to quantization; q8 on WebGPU can return
 // plausible garbage. fp16 needs shader-f16 and matched fp32 output on our
 // speech fixture while downloading half as much.
-async function webGpuEncoder(
-  deps: EngineDeps,
-): Promise<LoadInfo['encoder'] | undefined> {
+async function webGpuPlan(deps: EngineDeps): Promise<GpuPlan | undefined> {
   const adapter = await deps.requestAdapter().catch(() => null);
   // A fallback adapter (SwiftShader) runs on the CPU and is slower than WASM.
   if (!adapter || adapter.isFallbackAdapter) return undefined;
-  if (deniedVendors.has(adapter.vendor.toLowerCase())) return undefined;
-  return adapter.features.has('shader-f16') ? 'fp16' : 'fp32';
+  return {
+    encoder: adapter.features.has('shader-f16') ? 'fp16' : 'fp32',
+    decoder: wasmDecoderVendors.has(adapter.vendor.toLowerCase())
+      ? 'wasm'
+      : 'webgpu',
+  };
 }
 
 function isNetworkError(error: unknown): boolean {
@@ -98,15 +108,21 @@ export function createWhisperEngine(deps: EngineDeps) {
 
   const load = (onProgress: (progress: LoadProgress) => void) => {
     loading ??= (async () => {
-      const encoder = await webGpuEncoder(deps);
-      if (encoder) {
+      const plan = await webGpuPlan(deps);
+      if (plan) {
+        const { encoder, decoder } = plan;
         try {
           asr = await deps.createPipeline(
-            'webgpu',
-            { encoder_model: encoder, decoder_model_merged: 'q4' },
+            decoder === 'webgpu'
+              ? 'webgpu'
+              : { encoder_model: 'webgpu', decoder_model_merged: 'wasm' },
+            {
+              encoder_model: encoder,
+              decoder_model_merged: decoder === 'webgpu' ? 'q4' : 'q8',
+            },
             onProgress,
           );
-          return (info = { backend: 'webgpu', encoder });
+          return (info = { backend: 'webgpu', encoder, decoder });
         } catch (error) {
           if (isNetworkError(error))
             throw new TranscriptionError('download-failed');
@@ -115,7 +131,7 @@ export function createWhisperEngine(deps: EngineDeps) {
       }
       try {
         asr = await deps.createPipeline('wasm', 'q8', onProgress);
-        return (info = { backend: 'wasm', encoder: 'q8' });
+        return (info = { backend: 'wasm', encoder: 'q8', decoder: 'wasm' });
       } catch (error) {
         throw new TranscriptionError(
           isNetworkError(error) ? 'download-failed' : 'init-failed',
