@@ -42,6 +42,7 @@ const engine = createWhisperEngine({
         (adapter as MaybeFallback).isFallbackAdapter,
       ),
       features: adapter.features,
+      vendor: adapter.info.vendor,
     };
   },
 });

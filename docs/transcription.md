@@ -34,9 +34,20 @@ the Hugging Face Hub.
 | WebGPU adapter with `shader-f16`  | WebGPU  | fp16    | q4      | ~165 MB  |
 | WebGPU adapter without it         | WebGPU  | fp32    | q4      | ~206 MB  |
 | No adapter, or a fallback adapter | WASM    | q8      | q8      | ~77 MB   |
+| Intel adapter (any OS)            | WASM    | q8      | q8      | ~77 MB   |
 
 Whisper's encoder is sensitive to quantization, so WebGPU never uses q8 for it.
 Fallback adapters (SwiftShader) run on the CPU and are rejected.
+
+Intel GPUs are denied WebGPU (`deniedVendors` in `whisper-engine.ts`). On an
+Iris Xe laptop (Fedora 44, Mesa 26.2.4), ONNX Runtime WebGPU returned
+near-empty or garbled text for every slice, while WASM on the same audio was
+correct. Precision (fp16/fp32 encoder, q4/q8/fp32 decoder), graph
+optimizations, hiding the `subgroups` feature and ONNX Runtime 1.30 vs the
+1.31 nightly made no difference. This matches
+[onnxruntime#24442](https://github.com/microsoft/onnxruntime/issues/24442)
+(wrong WebGPU results in Electron on Intel). WASM is correct but slow there:
+live captions run ~7 s behind on an i7-1165G7. AMD GPUs are unaffected.
 
 On Linux, `main.ts` adds `--enable-unsafe-webgpu` and
 `--enable-features=Vulkan`. Without both, Chromium offers no adapter or only

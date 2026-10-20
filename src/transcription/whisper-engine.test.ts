@@ -22,6 +22,7 @@ function deps(overrides: Partial<EngineDeps> = {}) {
     requestAdapter: vi.fn(async () => ({
       isFallbackAdapter: false,
       features: new Set(['shader-f16']),
+      vendor: 'amd',
     })),
     ...overrides,
   } satisfies EngineDeps;
@@ -45,6 +46,7 @@ it('keeps the encoder at fp32 without shader-f16', async () => {
     requestAdapter: async () => ({
       isFallbackAdapter: false,
       features: new Set(),
+      vendor: 'amd',
     }),
   });
   expect(await createWhisperEngine(d).load(noProgress)).toEqual({
@@ -60,6 +62,16 @@ it.each([
     async () => ({
       isFallbackAdapter: true,
       features: new Set(['shader-f16']),
+      vendor: '',
+    }),
+  ],
+  [
+    // WebGPU returns wrong text on Intel GPUs (onnxruntime#24442).
+    'an Intel adapter',
+    async () => ({
+      isFallbackAdapter: false,
+      features: new Set(['shader-f16']),
+      vendor: 'intel',
     }),
   ],
   [

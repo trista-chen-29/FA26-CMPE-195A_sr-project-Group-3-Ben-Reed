@@ -40,8 +40,16 @@ export type EngineDeps = {
   requestAdapter(): Promise<{
     isFallbackAdapter: boolean;
     features: ReadonlySet<string>;
+    // GPUAdapterInfo.vendor, e.g. 'intel', 'amd', 'nvidia'; may be empty.
+    vendor: string;
   } | null>;
 };
+
+// ONNX Runtime's WebGPU kernels return wrong results on Intel GPUs in
+// Electron: Whisper produced near-empty or garbled text on Iris Xe with every
+// precision and ORT 1.30 and 1.31 alike (microsoft/onnxruntime#24442). WASM
+// is slower but correct there.
+const deniedVendors = new Set(['intel']);
 
 // Whisper's encoder is very sensitive to quantization; q8 on WebGPU can return
 // plausible garbage. fp16 needs shader-f16 and matched fp32 output on our
@@ -52,6 +60,7 @@ async function webGpuEncoder(
   const adapter = await deps.requestAdapter().catch(() => null);
   // A fallback adapter (SwiftShader) runs on the CPU and is slower than WASM.
   if (!adapter || adapter.isFallbackAdapter) return undefined;
+  if (deniedVendors.has(adapter.vendor.toLowerCase())) return undefined;
   return adapter.features.has('shader-f16') ? 'fp16' : 'fp32';
 }
 
