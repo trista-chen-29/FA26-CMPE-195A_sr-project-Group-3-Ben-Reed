@@ -102,9 +102,16 @@ function releasedEverything() {
   expect(FakeAudioContext.last.close).toHaveBeenCalled();
 }
 
-it('requests audio only and records a playable opus clip', async () => {
+it('requests unprocessed audio only and records a playable opus clip', async () => {
   const capture = await startMicrophone();
-  expect(getUserMedia).toHaveBeenCalledWith({ audio: true, video: false });
+  expect(getUserMedia).toHaveBeenCalledWith({
+    audio: {
+      echoCancellation: false,
+      noiseSuppression: false,
+      autoGainControl: false,
+    },
+    video: false,
+  });
   expect(capture.mimeType).toBe('audio/webm;codecs=opus');
   expect(FakeRecorder.last.options.mimeType).toBe('audio/webm;codecs=opus');
   expect(FakeRecorder.last.start).toHaveBeenCalledWith(1000);

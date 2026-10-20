@@ -59,8 +59,11 @@ twice per click.
 
 `src/audio/microphone.ts` owns every media resource for one recording. After
 consent and a Start action, the workspace calls `requestMicrophoneAccess`
-(the macOS prompt) and then `getUserMedia({ audio: true, video: false })`.
-`MediaRecorder` records Opus at 64 kbps in 1-second chunks, using the first
+(the macOS prompt) and then `getUserMedia` for audio only, with echo
+cancellation, noise suppression and automatic gain control off. That call
+processing is tuned for a headset; with a distant lecturer it gates the gaps
+between words, which made live captions cut mid-sentence, and Whisper is
+trained on unprocessed audio. `MediaRecorder` records Opus at 64 kbps in 1-second chunks, using the first
 type `isTypeSupported` accepts that also passes `AudioMimeType`. An
 `AnalyserNode` drives the level meter, mapping −60 to 0 dBFS onto 0 to 1.
 Stop, Cancel, unmount and failed starts stop every track and close the

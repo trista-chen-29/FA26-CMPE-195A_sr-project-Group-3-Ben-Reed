@@ -137,7 +137,15 @@ export const startMicrophone: StartMicrophone = async ({
 
   try {
     stream = await navigator.mediaDevices.getUserMedia({
-      audio: true,
+      // Chromium's call processing is tuned for a headset. With a distant
+      // lecturer, noise suppression gates the gaps between words, so live
+      // captions cut mid-sentence, and Whisper (trained on unprocessed
+      // audio) transcribes the processed clip worse.
+      audio: {
+        echoCancellation: false,
+        noiseSuppression: false,
+        autoGainControl: false,
+      },
       video: false,
     });
     const recorder = new MediaRecorder(stream, {
