@@ -1,6 +1,11 @@
 import { beforeEach, expect, it, vi } from 'vitest';
 import type { TranscriptionResult } from '../shared/contracts';
-import { LiveCaptioner, type LiveState } from './live';
+import {
+  LiveCaptioner,
+  type CommitDiagnostic,
+  type LiveOptions,
+  type LiveState,
+} from './live';
 import type { TranscribeOptions } from './whisper-client';
 import { TranscriptionError } from './protocol';
 
@@ -22,16 +27,19 @@ const block = (kind: Kind, ms = 100) => {
   return samples;
 };
 
+// Plain text, or timed chunks like Whisper's timestamps.
+type Reply = string | Array<{ startMs: number; text: string }>;
 type Call = {
   samples: Float32Array;
   options?: TranscribeOptions;
-  resolve: (text: string) => void;
+  resolve: (reply: Reply) => void;
   reject: (error: unknown) => void;
 };
 
 let calls: Call[];
 let now: number;
 let states: LiveState[];
+let diagnostics: CommitDiagnostic[];
 const whisper = {
   transcribe: (samples: Float32Array, options?: TranscribeOptions) =>
     new Promise<TranscriptionResult>((resolve, reject) =>
@@ -39,11 +47,16 @@ const whisper = {
         samples,
         options,
         reject,
-        resolve: (text) =>
+        resolve: (reply) =>
           resolve({
             model: 'onnx-community/whisper-base.en',
             backend: 'webgpu',
-            segments: text ? [{ seq: 0, startMs: 0, endMs: 0, text }] : [],
+            segments: (typeof reply === 'string'
+              ? reply
+                ? [{ startMs: 0, text: reply }]
+                : []
+              : reply
+            ).map((chunk, seq) => ({ seq, endMs: chunk.startMs, ...chunk })),
           }),
       }),
     ),
@@ -51,9 +64,11 @@ const whisper = {
 const last = () => states.at(-1)!;
 const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
 
-function captioner() {
+function captioner(options: Partial<LiveOptions> = {}) {
   return new LiveCaptioner(whisper, (state) => states.push(state), {
     now: () => now,
+    onCommit: (diagnostic) => diagnostics.push(diagnostic),
+    ...options,
   });
 }
 function push(live: LiveCaptioner, kind: Kind, ms: number) {
@@ -67,6 +82,7 @@ beforeEach(() => {
   calls = [];
   now = 0;
   states = [];
+  diagnostics = [];
   clock = 0;
   seed = 1;
 });
@@ -110,6 +126,9 @@ it('never sends steady room noise to the model', async () => {
   expect(calls).toHaveLength(0);
   expect(await live.finish()).toEqual([]);
   expect(calls).toHaveLength(0);
+  expect(diagnostics).toEqual([
+    expect.objectContaining({ outcome: 'gated', relaxed: false }),
+  ]);
 });
 
 it('trims room noise around speech before transcribing', async () => {
@@ -146,6 +165,83 @@ it('commits at a pause, keeping the provisional text until the commit lands', as
   commit!.resolve('Today we talk about sorting algorithms.');
   await flush();
   expect(last().committed).toBe('Today we talk about sorting algorithms.');
+});
+
+it('keeps the provisional text when a commit fails or comes back empty', async () => {
+  const live = captioner();
+  push(live, 'speech', 400);
+  calls[0].resolve('Today we talk about sorting');
+  await flush();
+  push(live, 'speech', 4600);
+  push(live, 'silence', 600);
+  // Finish the pass made stale by the commit so the next one can start.
+  calls
+    .filter((call) => call.options)
+    .at(-1)!
+    .resolve('stale');
+  await flush();
+  push(live, 'speech', 400);
+  calls.at(-1)!.resolve('Merge sort');
+  await flush();
+  expect(last().provisional).toContain('Merge sort');
+  push(live, 'speech', 4600);
+  push(live, 'silence', 600);
+  const [first, second] = calls.filter((call) => !call.options);
+  first.reject(new TranscriptionError('inference-failed'));
+  second.resolve('[BLANK_AUDIO]');
+  await flush();
+  expect(last().committed).toBe('Today we talk about sorting Merge sort');
+  expect(diagnostics).toEqual([
+    expect.objectContaining({
+      outcome: 'failed',
+      backend: null,
+      usedFallback: true,
+    }),
+    expect.objectContaining({
+      outcome: 'filtered',
+      backend: 'webgpu',
+      usedFallback: true,
+    }),
+  ]);
+});
+
+it('commits quiet speech the provisional pass heard, without repeating later words', async () => {
+  const live = captioner();
+  // 240 ms of words: under the 250 ms gate on its own. After a pause, more
+  // words bring the window over it, so the provisional pass runs.
+  push(live, 'silence', 3900);
+  push(live, 'speech', 300);
+  push(live, 'silence', 600);
+  push(live, 'speech', 100);
+  expect(calls).toHaveLength(1);
+  // The pass starts 200 ms before the first word (3.7 s); the second chunk
+  // is the speech at 4.8 s, after the pause the commit will cut in.
+  calls[0].resolve([
+    { startMs: 0, text: 'Big O' },
+    { startMs: 1100, text: 'notation' },
+  ]);
+  await flush();
+  expect(last().provisional).toBe('Big O notation');
+
+  push(live, 'speech', 100);
+  const commit = calls.find((call) => !call.options);
+  expect(commit).toBeDefined();
+  // Trimmed to the words plus padding, not the 4.4 s slice.
+  expect(commit!.samples.length / rate).toBeCloseTo(0.74, 1);
+  expect(last().provisional).toBe('Big O');
+
+  commit!.resolve('');
+  await flush();
+  expect(last().committed).toBe('Big O');
+  expect(diagnostics).toEqual([
+    expect.objectContaining({
+      outcome: 'empty',
+      backend: 'webgpu',
+      relaxed: true,
+      usedFallback: true,
+      textLength: 5,
+    }),
+  ]);
 });
 
 it('keeps committed text in order when segments finish out of order', async () => {

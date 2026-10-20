@@ -387,8 +387,17 @@ export function RecordingWorkspace({ api, preview }: Props) {
   // first-run download progress alongside the captions.
   const startCaptions = () => {
     const whisper = getWhisperClient();
-    const captioner = new LiveCaptioner(whisper, (state) =>
-      setCaptions((previous) => previous && { ...previous, state }),
+    // Numbers and device names only, for tuning against real rooms and GPUs.
+    const diagnostics = import.meta.env.DEV && import.meta.env.MODE !== 'test';
+    const captioner = new LiveCaptioner(
+      whisper,
+      (state) => setCaptions((previous) => previous && { ...previous, state }),
+      diagnostics
+        ? {
+            onCommit: (diagnostic) =>
+              console.debug('[live] commit', diagnostic),
+          }
+        : {},
     );
     setCaptions({
       recordingId: null,
@@ -403,10 +412,20 @@ export function RecordingWorkspace({ api, preview }: Props) {
     void whisper
       .load()
       .then(
-        () =>
+        (info) => {
+          // The worker picks the same adapter the renderer sees.
+          if (diagnostics)
+            void navigator.gpu?.requestAdapter().then((adapter) =>
+              console.debug('[live] model', {
+                ...info,
+                gpuVendor: adapter?.info.vendor ?? null,
+                gpuArchitecture: adapter?.info.architecture ?? null,
+              }),
+            );
           setCaptions(
             (previous) => previous && { ...previous, loading: false },
-          ),
+          );
+        },
         () =>
           setCaptions(
             (previous) =>

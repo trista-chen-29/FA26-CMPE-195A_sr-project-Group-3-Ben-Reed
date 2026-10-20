@@ -105,11 +105,18 @@ recorder card) and change nothing about the recording itself.
    the provisional text stays on screen until its commit lands.
 4. Audio without enough speech is never sent to the model, speech is trimmed
    of surrounding noise, and invented text is filtered (see "Noise and
-   invented text" below). A failed segment is dropped (the full pass covers
-   it).
-5. Recording start calls `load()`, so captions are not held up by loading the
+   invented text" below).
+5. A commit never erases text the user already saw. If it fails, comes back
+   empty or is filtered, the provisional text for the audio before the cut
+   (by Whisper chunk timestamps) is kept as that segment's text. A slice that
+   misses the 250 ms speech minimum on its own is still sent when the
+   provisional pass heard words in it: a distant lecturer can sit just above
+   the noise floor. In dev builds each commit logs a `[live] commit` line
+   with numbers only (outcome, slice and speech ms, floor, threshold, text
+   lengths) for tuning against real rooms.
+6. Recording start calls `load()`, so captions are not held up by loading the
    model. The label shows loading progress, then "Live · ~N s behind".
-6. After Stop, the full-clip transcription replaces the live text. If it fails
+7. After Stop, the full-clip transcription replaces the live text. If it fails
    or returns nothing, the live text is kept and an alert says so.
 
 Quiet frames (for finding cuts) are below max(0.002, min(2.5 × the

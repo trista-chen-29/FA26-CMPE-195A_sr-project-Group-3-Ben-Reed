@@ -11,7 +11,9 @@ import {
   findCut,
   NoiseFloor,
   speechRegion,
+  speechThreshold,
   type SegmenterOptions,
+  type SpeechRegion,
 } from '../audio/segmenter';
 import type {
   TranscriptSegment,
@@ -37,10 +39,32 @@ export type LiveState = {
   lagMs: number | null;
 };
 
+// One line per commit for tuning the speech gate against real rooms. Numbers
+// only: never transcript text or audio.
+export type CommitDiagnostic = {
+  outcome: 'ok' | 'empty' | 'filtered' | 'failed' | 'gated';
+  // Null when the model did not return a result.
+  backend: TranscriptionResult['backend'] | null;
+  // The slice failed the speech gate but was sent because the provisional
+  // pass had heard words in it.
+  relaxed: boolean;
+  // The commit's own text was empty, so the provisional text was kept.
+  usedFallback: boolean;
+  durationMs: number;
+  speechMs: number;
+  floor: number;
+  threshold: number;
+  textLength: number;
+  // Length of the provisional text shown for this audio before the commit,
+  // to spot commits that come back much shorter than what the user saw.
+  provisionalLength: number;
+};
+
 export type LiveOptions = SegmenterOptions & {
   // New audio required before another provisional pass.
   minNewAudioMs: number;
   now: () => number;
+  onCommit: (diagnostic: CommitDiagnostic) => void;
 };
 
 const blockMs = 100;
@@ -49,6 +73,14 @@ const defaultLiveOptions: LiveOptions = {
   ...defaultSegmenterOptions,
   minNewAudioMs: 300,
   now: () => performance.now(),
+  onCommit: () => {},
+};
+
+// What the latest provisional pass heard, with chunk starts as absolute
+// sample indexes so a commit can keep the part before its cut.
+type Heard = {
+  speechMs: number;
+  chunks: { start: number; text: string }[];
 };
 
 const joinText = (result: TranscriptionResult, speechMs: number) =>
@@ -68,6 +100,7 @@ export class LiveCaptioner {
   private samplesAtLastPass = 0;
   private passInFlight = false;
   private provisional = '';
+  private heard: Heard | null = null;
   private lagMs: number | null = null;
   private nextSeq = 0;
   // Committed segments by seq; undefined while its request is in flight.
@@ -129,32 +162,99 @@ export class LiveCaptioner {
     return Math.round((sample / this.options.sampleRate) * 1000);
   }
 
+  private samples(ms: number) {
+    return Math.round((ms / 1000) * this.options.sampleRate);
+  }
+
+  // Provisional text for the audio before `end`, already shown to the user.
+  private heardBefore(end: number) {
+    if (!this.heard) return '';
+    return filterCaption(
+      this.heard.chunks
+        .filter((chunk) => chunk.start < end)
+        .map((chunk) => chunk.text)
+        .join(' '),
+      this.heard.speechMs,
+    );
+  }
+
   private commit(cut: number) {
     const audio = this.window.slice(0, cut);
     const startSample = this.windowStart;
+    // Words the user already saw must not vanish if the commit comes back
+    // empty; text after the cut is left for the next pass to avoid repeats.
+    const fallback = this.heardBefore(startSample + cut);
+    this.heard = null;
     this.window.copyWithin(0, cut, this.length);
     this.length -= cut;
     this.windowStart += cut;
     this.samplesAtLastPass = Math.max(0, this.samplesAtLastPass - cut);
+    const floor = this.noise.value;
     // Noise without speech costs a model run and comes back as invented text.
-    const region = speechRegion(audio, this.noise.value, this.options);
-    if (!region) return;
+    let region: SpeechRegion | null = speechRegion(audio, floor, this.options);
+    // A distant lecturer in a reverberant room sits only just above the
+    // floor, so a short slice can miss minSpeechMs even though the pass over
+    // the whole window heard words in it. Send what speech there is.
+    const relaxed = !region && Boolean(fallback);
+    if (relaxed)
+      region = speechRegion(audio, floor, {
+        ...this.options,
+        minSpeechMs: this.options.frameMs,
+      }) ?? { start: 0, end: audio.length, speechMs: 0 };
+    const report = (
+      outcome: CommitDiagnostic['outcome'],
+      text = '',
+      usedFallback = false,
+      backend: CommitDiagnostic['backend'] = null,
+    ) =>
+      this.options.onCommit({
+        outcome,
+        backend,
+        relaxed,
+        usedFallback,
+        durationMs: this.ms(cut),
+        speechMs: region?.speechMs ?? 0,
+        floor,
+        threshold: speechThreshold(floor, this.options),
+        textLength: text.length,
+        provisionalLength: fallback.length,
+      });
+    if (!region) {
+      report('gated');
+      return;
+    }
+    const { start, end, speechMs } = region;
 
     const seq = this.nextSeq++;
     this.segments.set(seq, undefined);
-    // Keep showing the last provisional text until the commit lands.
-    this.placeholders.set(seq, this.provisional);
+    // Keep showing the provisional text until the commit lands.
+    this.placeholders.set(seq, fallback);
     this.provisional = '';
     const done = this.whisper
-      .transcribe(audio.slice(region.start, region.end))
-      .then((result) => joinText(result, region.speechMs))
-      // A failed segment is dropped; the full pass after Stop covers it.
-      .catch(() => '')
-      .then((text) => {
+      .transcribe(audio.slice(start, end))
+      .then(
+        (result) => {
+          const text = joinText(result, speechMs);
+          return {
+            text,
+            backend: result.backend,
+            outcome: text
+              ? ('ok' as const)
+              : result.segments.length
+                ? ('filtered' as const)
+                : ('empty' as const),
+          };
+        },
+        () => ({ text: '', backend: null, outcome: 'failed' as const }),
+      )
+      .then(({ text: own, backend, outcome }) => {
+        // The full pass after Stop replaces fallback text anyway.
+        const text = own || fallback;
+        report(outcome, text, !own && Boolean(fallback), backend);
         this.segments.set(seq, {
           seq,
-          startMs: this.ms(startSample + region.start),
-          endMs: this.ms(startSample + region.end),
+          startMs: this.ms(startSample + start),
+          endMs: this.ms(startSample + end),
           text,
         });
         this.placeholders.delete(seq);
@@ -177,6 +277,7 @@ export class LiveCaptioner {
     if (!region) {
       // Not counted as a pass: speech starting in the next block should not
       // wait for another minNewAudioMs.
+      this.heard = null;
       if (this.provisional) {
         this.provisional = '';
         this.emit();
@@ -194,6 +295,16 @@ export class LiveCaptioner {
         if (this.cancelled || this.stopped || windowStart !== this.windowStart)
           return;
         this.provisional = joinText(result, region.speechMs);
+        const offset = windowStart + region.start;
+        this.heard = this.provisional
+          ? {
+              speechMs: region.speechMs,
+              chunks: result.segments.map((segment) => ({
+                start: offset + this.samples(segment.startMs),
+                text: segment.text,
+              })),
+            }
+          : null;
         // The newest audio in the pass arrived at audioEndAt, after waiting
         // up to one 100 ms block in the worklet.
         this.lagMs = Math.round(this.options.now() - audioEndAt + blockMs);
