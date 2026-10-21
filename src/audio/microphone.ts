@@ -2,7 +2,9 @@
 // live input level. Every exit path (Stop, Cancel, a failed start) releases
 // the tracks and the AudioContext so the OS microphone indicator turns off.
 import { AudioMimeType, WHISPER_SAMPLE_RATE } from '../shared/contracts';
-import pcmTapUrl from './pcm-tap.worklet.js?url';
+// no-inline: Vite would otherwise inline this small file as a data: URL,
+// which the packaged app's Content-Security-Policy blocks for scripts.
+import pcmTapUrl from './pcm-tap.worklet.js?url&no-inline';
 
 export type MicrophoneErrorCode =
   | 'permission-denied'
