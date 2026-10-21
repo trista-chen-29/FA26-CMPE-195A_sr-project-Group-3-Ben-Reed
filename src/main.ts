@@ -74,6 +74,12 @@ if (!started && isPrimaryInstance) {
       session.defaultSession,
       MAIN_WINDOW_VITE_DEV_SERVER_URL,
     );
+    // Linux shows an empty About panel without these, and the package name
+    // is lowercase.
+    app.setAboutPanelOptions({
+      applicationName: 'Catch',
+      applicationVersion: app.getVersion(),
+    });
     Menu.setApplicationMenu(
       Menu.buildFromTemplate(menuTemplate(process.platform, !app.isPackaged)),
     );
