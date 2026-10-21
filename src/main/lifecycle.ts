@@ -9,3 +9,17 @@ export function acquireSingleInstanceLock(app: SingleInstanceApp): boolean {
   app.quit();
   return false;
 }
+
+type ExistingWindow = {
+  isMinimized(): boolean;
+  restore(): void;
+  focus(): void;
+};
+
+// The second process quits without showing anything, so the primary brings
+// its window forward; otherwise launching Catch again looks like a no-op.
+export function showExistingWindow(window: ExistingWindow | undefined): void {
+  if (!window) return;
+  if (window.isMinimized()) window.restore();
+  window.focus();
+}
