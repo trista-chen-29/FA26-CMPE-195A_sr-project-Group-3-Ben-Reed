@@ -19,11 +19,12 @@ Recording cannot start until you do. Catch asks every time, even if your
 professor allowed recording for the whole semester. Catch does not remember
 the answer.
 
-At SJSU, University Policy S12-7 requires your instructor's permission to
-record a class. The permission can be spoken or written and can cover one
-class or the whole semester. Recordings are for your own private study: don't
-share or post them. If classmates or guests speak, your instructor may also
-ask you to get their consent.
+At SJSU, University Policy S12-7 says you must get your instructor's
+permission to record a class. The permission can be spoken or written and can
+cover one class or the whole semester. Recordings are for your own private
+study: you may not share or post them. If classmates or guests take part and
+may be on the recording, S12-7 says their permission should be obtained as
+well.
 
 ## What Catch saves
 
@@ -34,11 +35,13 @@ ask you to get their consent.
 | Transcript                   | After Catch transcribes the audio                                             |
 | Tasks and deadlines          | When Catch finds them in the transcript or you add them (coming in an update) |
 | Notebook notes and to-dos    | When you type them in **My notebook**                                         |
+| Workspace name               | The name you enter in **Settings**, shown as "your name's workspace"          |
 | Settings                     | Your consent choice and the **Live captions** setting                         |
 | Speech model                 | Downloaded once, the first time Catch transcribes or shows live captions      |
 
-Catch has no accounts and collects no names, email addresses, analytics or
-usage statistics.
+Catch has no accounts and collects no email addresses, analytics or usage
+statistics. The only name it keeps is the workspace name you enter, which
+stays on your computer with your notebook and is never sent anywhere.
 
 ## Where it is stored
 
@@ -53,22 +56,25 @@ Everything stays in Catch's app-data folder on your computer:
 Inside it, `catch.sqlite` holds titles, transcripts, tasks and settings, and
 `recordings/` holds the audio files (`.webm`, `.ogg` or `.m4a`). A file ending
 in `.partial` is a recording still in progress, or one that was interrupted
-by a crash. Notebook notes and the downloaded speech model are kept in the
-same folder.
+by a crash. Notebook notes, the workspace name and the downloaded speech model
+are kept in the same folder.
 
 ## What leaves your computer
 
 Audio, transcripts, tasks and notes never leave your computer. Transcription
 runs on your computer.
 
-Catch connects to the internet for one thing: downloading the speech model
-(`onnx-community/whisper-base.en`) from the Hugging Face Hub the first time it
-is needed. That download receives model files; it sends nothing about your
-lectures. After that, Catch works offline.
+Catch may download two kinds of files. Both only receive files; neither sends
+anything about your lectures:
 
-Electron, the framework Catch is built on, has a spell checker that may
-download dictionary files from a Google server on Linux. It does not send
-what you type. We saw no such download on Windows.
+- **The speech model** (`onnx-community/whisper-base.en`), from the Hugging
+  Face Hub, the first time Catch transcribes or shows live captions. After
+  that, transcription works offline.
+- **Spell-check dictionaries.** Electron, the framework Catch is built on, has
+  a spell checker that may download dictionary files for your language from a
+  Google server on Windows and Linux. Electron's documentation says the spell
+  checker does not send what you type. In our Windows test, no dictionary was
+  downloaded.
 
 ## How it is protected
 
@@ -91,8 +97,11 @@ removed when you delete something in Catch.
 ## How long it is kept
 
 Catch keeps every recording, transcript and task until you delete it. It
-never deletes anything on its own and has no expiry date. Interrupted
-`.partial` recordings are kept too, so they can be recovered.
+never deletes anything on its own and has no expiry date.
+
+If Catch or your computer crashes during a recording, a `.partial` file with
+the audio so far may stay in `recordings/`. Catch can't recover these yet
+(recovery is planned in #10), so they stay there until you delete the folder.
 
 **Uninstalling Catch does not delete your data.** On Windows, we tested this:
 after uninstalling, the whole app-data folder, including recordings and the
@@ -107,14 +116,15 @@ not delete single audio files by hand: the transcript and tasks stay in the
 database.
 
 **Delete everything:** quit Catch, then delete its app-data folder. This
-removes all recordings, transcripts, tasks, notebook notes, settings and the
-speech model.
+removes all recordings, transcripts, tasks, notebook notes, the workspace
+name, settings and the speech model.
 
 - **Windows:** press Win+R, type `%APPDATA%`, press Enter, and delete the
   `catch` folder.
 - **macOS:** in Finder, choose **Go → Go to Folder**, enter
   `~/Library/Application Support`, and move `catch` to the Trash.
-- **Linux:** delete `~/.config/catch`.
+- **Linux:** delete `~/.config/catch`. If you set `XDG_CONFIG_HOME`, also
+  delete `$XDG_CONFIG_HOME/catch`.
 
 Then empty the Recycle Bin or Trash. To remove Catch completely, also
 uninstall the app.
@@ -144,22 +154,23 @@ and update the policy when a source changes.
 | Policy section            | Derived from                                                                                                                                                                                                                                          |
 | ------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Before you record         | [#86](https://github.com/SJSU-CMPE-195/FA26-CMPE-195A_sr-project-Group-3-Ben-Reed/issues/86) (checkbox wording); `src/workspace/permission-dialog.tsx` and `start()` in `src/workspace/recording-workspace.tsx`; SJSU policy below                    |
-| What Catch saves          | `src/shared/contracts.ts` (`Recording`, `Task`, `Preferences`); [storage.md](storage.md) (schema); notebook key `catch-notebook-v1` in `src/app.tsx`; task extraction and editing still open in #8 and #12                                            |
+| What Catch saves          | `src/shared/contracts.ts` (`Recording`, `Task`, `Preferences`); [storage.md](storage.md) (schema); notebook key `catch-notebook-v1` in `src/app.tsx` (notes, to-dos and workspace `name`); task extraction and editing still open in #8 and #12       |
 | Where it is stored        | [storage.md](storage.md) and `src/main/storage/paths.ts`; `app.getPath('userData')` in `src/main.ts`; product name `catch` in `package.json`; Electron `appData` defaults (below)                                                                     |
 | What leaves your computer | [transcription.md](transcription.md) (model download, Cache API, bundled ONNX runtime, offline check); `env.allowLocalModels = false` in `src/transcription/whisper.worker.ts`; Electron spellchecker docs (below)                                    |
 | How it is protected       | [storage.md](storage.md) (renderer boundary, validated IPC, sandbox); `src/preload.ts` and `src/shared/api.ts`; `src/main/permissions.ts` (audio-only permission handler); [workspace-consent.md](workspace-consent.md) (microphone lifecycle)        |
-| How long it is kept       | `RecordingStatus` comment in `src/shared/contracts.ts` (`.partial` files kept for recovery, #10); Windows uninstall check (below)                                                                                                                     |
+| How long it is kept       | `RecordingStatus` comment in `src/shared/contracts.ts` (`.partial` files left by a crash; recovery not built yet, planned in #10); Windows uninstall check (below)                                                                                    |
 | How to delete your data   | `deleteRecording` in `src/shared/api.ts` and `src/main/storage/store.ts`; in-app control tracked in [#11](https://github.com/SJSU-CMPE-195/FA26-CMPE-195A_sr-project-Group-3-Ben-Reed/issues/11); **Export notes** (`.txt` download) in `src/app.tsx` |
 | Policy structure          | Apple App Review Guideline 5.1.1(i): what is collected and how, all uses, third parties, retention and deletion, and how to request deletion                                                                                                          |
 
 External sources:
 
-- SJSU [Syllabus Information](https://www.sjsu.edu/curriculum/courses/syllabus-info.php)
-  (University Policy S12-7 on recording) and the SJSU English
-  [program policies](https://www.sjsu.edu/english/fyw/program-policies.php)
-  (consent of participating students and guests). Read through search
-  excerpts on October 21, 2026; confirm the wording against the pages before
-  relying on it.
+- SJSU [University Policy S12-7](https://gcp-web.sjsu.edu/senate/docs/S12-7.pdf),
+  "Consent for Recording of Class and Public Sharing of Instructor Material",
+  read in full on October 21, 2026: students "must obtain the instructor's
+  permission"; permission may be written or oral and for the semester or
+  class by class; recordings are for "private, study purposes only"; and
+  where students or guests may be on the recording, "permission of those
+  students or guests should be obtained as well".
 - Electron [`app.getPath`](https://www.electronjs.org/docs/latest/api/app)
   (`appData` per platform, `userData` = `appData` + app name) and the
   [spellchecker](https://www.electronjs.org/docs/latest/tutorial/spellchecker)
