@@ -186,9 +186,8 @@ Evidence recorded on October 21, 2026, on Windows 11:
   download happened on Windows. Linux is not verified; the network audit in
   [#16](https://github.com/SJSU-CMPE-195/FA26-CMPE-195A_sr-project-Group-3-Ben-Reed/issues/16)
   should confirm all observed traffic.
-- **Permission gate:** in `npm start`, the microphone was not requested until
-  the professor-permission box was ticked and confirmed; Escape and Cancel
-  left it untouched, and the next recording asked again.
+- **Permission gate:** see the October 21 entry in
+  [workspace-consent.md](workspace-consent.md#verification).
 
 Not yet true, and must be updated here when it lands: the in-app deletion
 control (#11), the diagnostic log (#10, `catch-diagnostics.log` is reserved

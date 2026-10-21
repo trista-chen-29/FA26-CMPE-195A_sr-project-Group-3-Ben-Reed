@@ -18,9 +18,6 @@ type Props = {
   returnFocus: RefObject<HTMLButtonElement | null>;
 };
 
-export const permissionConfirmation =
-  'I confirm that the professor has given permission for this lecture to be recorded.';
-
 // Asked before every recording (#86); the answer is never saved, so a
 // confirmation for one lecture cannot carry over to the next.
 export function PermissionDialog({
@@ -43,7 +40,6 @@ export function PermissionDialog({
   return (
     <Dialog
       open={open}
-      disablePointerDismissal
       onOpenChange={(nextOpen) => {
         if (!nextOpen) onCancel();
       }}
@@ -69,7 +65,8 @@ export function PermissionDialog({
             onCheckedChange={setChecked}
           />
           <Label htmlFor={checkboxId} className="leading-relaxed font-normal">
-            {permissionConfirmation}
+            I confirm that the professor has given permission for this lecture
+            to be recorded.
           </Label>
         </div>
         <DialogFooter className="-mx-6 mt-6 -mb-6 p-6">

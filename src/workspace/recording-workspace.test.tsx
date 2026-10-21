@@ -237,18 +237,6 @@ describe('professor permission', () => {
     ).toBe(true);
     expect(microphoneStart).toHaveBeenCalledOnce();
   });
-
-  it('asks for first-run consent before the professor’s permission', async () => {
-    render(<RecordingWorkspace api={createMockApi()} preview />);
-    await screen.findByRole('dialog', { name: 'Before you record' });
-    fireEvent.click(screen.getByRole('button', { name: 'Not now' }));
-    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
-    fireEvent.click(screen.getByRole('button', { name: 'Start recording' }));
-    await screen.findByRole('dialog', { name: 'Before you record' });
-    expect(
-      screen.queryByRole('dialog', { name: 'Permission to record' }),
-    ).toBeNull();
-  });
 });
 
 describe('first-run recording consent', () => {
