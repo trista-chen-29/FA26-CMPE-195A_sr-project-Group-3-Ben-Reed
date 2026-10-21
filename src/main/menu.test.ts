@@ -21,6 +21,8 @@ describe('menuTemplate', () => {
       expect(packaged).toContain('editMenu');
       expect(packaged).toContain('zoomIn');
       expect(packaged.includes('appMenu')).toBe(platform === 'darwin');
+      // appMenu includes About on macOS; elsewhere Help adds it.
+      expect(packaged.includes('about')).toBe(platform !== 'darwin');
     }
     expect(roles(menuTemplate('darwin', true))).toContain('viewMenu');
   });

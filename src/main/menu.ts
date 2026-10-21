@@ -25,5 +25,15 @@ export function menuTemplate(
           ],
         },
     { role: 'windowMenu' },
+    // The macOS app menu already has About; elsewhere it is how a student
+    // finds the version to quote in a bug report.
+    ...(platform === 'darwin'
+      ? []
+      : [
+          {
+            label: 'Help',
+            submenu: [{ role: 'about' as const, label: 'About Catch' }],
+          },
+        ]),
   ];
 }
