@@ -94,13 +94,11 @@ beforeEach(() => {
   whisper.transcribe
     .mockReset()
     .mockResolvedValue(whisperResult('Hello class.'));
-  whisper.load
-    .mockReset()
-    .mockResolvedValue({
-      backend: 'webgpu',
-      encoder: 'fp16',
-      decoder: 'webgpu',
-    });
+  whisper.load.mockReset().mockResolvedValue({
+    backend: 'webgpu',
+    encoder: 'fp16',
+    decoder: 'webgpu',
+  });
   whisper.listeners.clear();
   whisper.onProgress.mockReset().mockImplementation((listener) => {
     whisper.listeners.add(listener);
@@ -144,6 +142,115 @@ async function acceptConsent() {
   await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
 }
 
+const permission =
+  'I confirm that the professor has given permission for this lecture to be recorded.';
+
+// Every recording starts with the professor-permission confirmation (#86).
+async function startRecording() {
+  fireEvent.click(screen.getByRole('button', { name: 'Start recording' }));
+  const dialog = await screen.findByRole('dialog', {
+    name: 'Permission to record',
+  });
+  fireEvent.click(within(dialog).getByRole('checkbox', { name: permission }));
+  fireEvent.click(
+    within(dialog).getByRole('button', { name: 'Record lecture' }),
+  );
+}
+
+describe('professor permission', () => {
+  async function renderConsented() {
+    const api = createMockApi();
+    await api.setPreferences({ consentAccepted: true });
+    render(<RecordingWorkspace api={api} preview />);
+    await screen.findByText('Recording consent accepted');
+    return api;
+  }
+
+  it('blocks the microphone until the professor’s permission is confirmed', async () => {
+    const api = await renderConsented();
+    const microphone = vi.spyOn(api, 'requestMicrophoneAccess');
+    const begin = vi.spyOn(api, 'beginAudio');
+    fireEvent.click(screen.getByRole('button', { name: 'Start recording' }));
+    const dialog = await screen.findByRole('dialog', {
+      name: 'Permission to record',
+    });
+    const record = within(dialog).getByRole('button', {
+      name: 'Record lecture',
+    }) as HTMLButtonElement;
+    expect(record.disabled).toBe(true);
+    fireEvent.click(record);
+    expect(microphone).not.toHaveBeenCalled();
+    expect(begin).not.toHaveBeenCalled();
+    expect(microphoneStart).not.toHaveBeenCalled();
+
+    fireEvent.click(within(dialog).getByRole('checkbox', { name: permission }));
+    expect(record.disabled).toBe(false);
+    fireEvent.click(record);
+    await screen.findByText('Recording — microphone in use');
+    expect(microphone).toHaveBeenCalledOnce();
+    expect(begin).toHaveBeenCalledOnce();
+  });
+
+  it('cancels without recording and returns focus to Start', async () => {
+    const api = await renderConsented();
+    const microphone = vi.spyOn(api, 'requestMicrophoneAccess');
+    const record = screen.getByRole('button', { name: 'Start recording' });
+    for (const dismiss of ['button', 'escape'] as const) {
+      fireEvent.click(record);
+      const dialog = await screen.findByRole('dialog', {
+        name: 'Permission to record',
+      });
+      fireEvent.click(
+        within(dialog).getByRole('checkbox', { name: permission }),
+      );
+      if (dismiss === 'button')
+        fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+      else
+        fireEvent.keyDown(within(dialog).getByRole('checkbox'), {
+          key: 'Escape',
+        });
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+      expect(document.activeElement).toBe(record);
+    }
+    expect(microphone).not.toHaveBeenCalled();
+    expect(microphoneStart).not.toHaveBeenCalled();
+    expect(screen.getByText('Idle — ready for a new lecture')).toBeTruthy();
+  });
+
+  it('asks again for the next recording', async () => {
+    await renderConsented();
+    await startRecording();
+    fireEvent.click(
+      await screen.findByRole('button', { name: 'Cancel recording' }),
+    );
+    await screen.findByText('Idle — ready for a new lecture');
+    fireEvent.click(screen.getByRole('button', { name: 'Start recording' }));
+    const dialog = await screen.findByRole('dialog', {
+      name: 'Permission to record',
+    });
+    expect(
+      (
+        within(dialog).getByRole('button', {
+          name: 'Record lecture',
+        }) as HTMLButtonElement
+      ).disabled,
+    ).toBe(true);
+    expect(microphoneStart).toHaveBeenCalledOnce();
+  });
+
+  it('asks for first-run consent before the professor’s permission', async () => {
+    render(<RecordingWorkspace api={createMockApi()} preview />);
+    await screen.findByRole('dialog', { name: 'Before you record' });
+    fireEvent.click(screen.getByRole('button', { name: 'Not now' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    fireEvent.click(screen.getByRole('button', { name: 'Start recording' }));
+    await screen.findByRole('dialog', { name: 'Before you record' });
+    expect(
+      screen.queryByRole('dialog', { name: 'Permission to record' }),
+    ).toBeNull();
+  });
+});
+
 describe('first-run recording consent', () => {
   it('explains storage, planned deletion and downloads without requesting a microphone or starting capture', async () => {
     const api = createMockApi();
@@ -159,6 +266,7 @@ describe('first-run recording consent', () => {
     for (const text of [
       'Microphone access',
       'Stored on this device',
+      'Kept until you delete it',
       'Planned deletion control',
       'One initial model download',
     ])
@@ -232,7 +340,7 @@ describe('first-run recording consent', () => {
     expect(begin).not.toHaveBeenCalled();
     expect(microphone).not.toHaveBeenCalled();
     expect(microphoneStart).not.toHaveBeenCalled();
-    fireEvent.click(record);
+    await startRecording();
     await screen.findByText('Recording — microphone in use');
     // Storage opens only once the student has started recording.
     expect(begin).toHaveBeenCalledOnce();
@@ -320,7 +428,7 @@ describe('first-run recording consent', () => {
     await screen.findByRole('dialog');
     fireEvent.click(screen.getByRole('button', { name: 'Not now' }));
     await api.setPreferences({ consentAccepted: true });
-    fireEvent.click(screen.getByRole('button', { name: 'Start recording' }));
+    await startRecording();
     await screen.findByText('Recording — microphone in use');
     expect(screen.getByText('Recording consent accepted')).toBeTruthy();
     expect(screen.queryByRole('dialog')).toBeNull();
@@ -354,7 +462,7 @@ describe('recording workspace with shared mocks', () => {
     fireEvent.change(screen.getByRole('textbox', { name: 'Lecture title' }), {
       target: { value: 'Practice lecture' },
     });
-    fireEvent.click(screen.getByRole('button', { name: 'Start recording' }));
+    await startRecording();
     await screen.findByText('Recording — microphone in use');
     expect(screen.getByText('0 tasks')).toBeTruthy();
     await waitFor(() =>
@@ -445,7 +553,7 @@ describe('recording workspace with shared mocks', () => {
     const cancel = vi.spyOn(api, 'cancelAudio');
     render(<RecordingWorkspace api={api} preview />);
     await screen.findByText('Recording consent accepted');
-    fireEvent.click(screen.getByRole('button', { name: 'Start recording' }));
+    await startRecording();
     await screen.findByRole('button', { name: 'Cancel recording' });
     fireEvent.click(screen.getByRole('button', { name: 'Cancel recording' }));
     await screen.findByText('Idle — ready for a new lecture');
@@ -462,7 +570,7 @@ describe('recording workspace with shared mocks', () => {
     const clear = vi.spyOn(window, 'clearInterval');
     const { unmount } = render(<RecordingWorkspace api={api} preview />);
     await screen.findByText('Recording consent accepted');
-    fireEvent.click(screen.getByRole('button', { name: 'Start recording' }));
+    await startRecording();
     await screen.findByRole('button', { name: 'Cancel recording' });
     clear.mockClear();
     unmount();
@@ -480,7 +588,7 @@ describe('recording workspace with shared mocks', () => {
     const remove = vi.spyOn(api, 'deleteRecording');
     render(<RecordingWorkspace api={api} preview />);
     await screen.findByText('Recording consent accepted');
-    fireEvent.click(screen.getByRole('button', { name: 'Start recording' }));
+    await startRecording();
     fireEvent.click(
       await screen.findByRole('button', { name: 'Stop recording' }),
     );
@@ -503,7 +611,7 @@ describe('recording workspace with shared mocks', () => {
     render(<RecordingWorkspace api={api} preview={false} />);
     await screen.findByText('Recording consent accepted');
     expect(screen.queryByText(/sample data/)).toBeNull();
-    fireEvent.click(screen.getByRole('button', { name: 'Start recording' }));
+    await startRecording();
     fireEvent.click(
       await screen.findByRole('button', { name: 'Stop recording' }),
     );
@@ -553,9 +661,17 @@ describe('recording workspace with shared mocks', () => {
     await api.setPreferences({ consentAccepted: true });
     render(<RecordingWorkspace api={api} preview />);
     await screen.findByText('Recording consent accepted');
+    fireEvent.click(screen.getByRole('button', { name: 'Start recording' }));
+    const dialog = await screen.findByRole('dialog', {
+      name: 'Permission to record',
+    });
+    fireEvent.click(within(dialog).getByRole('checkbox', { name: permission }));
+    // Fake the clock only now: findByRole cannot settle inside act().
     vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] });
     await act(async () =>
-      fireEvent.click(screen.getByRole('button', { name: 'Start recording' })),
+      fireEvent.click(
+        within(dialog).getByRole('button', { name: 'Record lecture' }),
+      ),
     );
     await act(async () => vi.advanceTimersByTimeAsync(75 * 60 * 1000));
     expect(screen.getByLabelText('Lecture duration 75:00')).toBeTruthy();
@@ -627,13 +743,10 @@ describe('microphone capture', () => {
     return { api, ...result };
   }
 
-  const startRecording = () =>
-    fireEvent.click(screen.getByRole('button', { name: 'Start recording' }));
-
   it('stays idle when the OS denies microphone access', async () => {
     const { api } = await renderReady();
     vi.spyOn(api, 'requestMicrophoneAccess').mockResolvedValue(ok(false));
-    startRecording();
+    await startRecording();
     expect((await screen.findByRole('alert')).textContent).toContain(
       'does not have permission to use the microphone',
     );
@@ -644,20 +757,20 @@ describe('microphone capture', () => {
   it('shows device errors and allows another attempt', async () => {
     await renderReady();
     microphoneStart.mockRejectedValueOnce(new MicrophoneError('no-device'));
-    startRecording();
+    await startRecording();
     expect((await screen.findByRole('alert')).textContent).toContain(
       'No microphone was found',
     );
     const record = screen.getByRole('button', { name: 'Start recording' });
     await waitFor(() => expect(record.hasAttribute('disabled')).toBe(false));
-    startRecording();
+    await startRecording();
     await screen.findByText('Recording — microphone in use');
     expect(screen.queryByRole('alert')).toBeNull();
   });
 
   it('shows the live input level while recording', async () => {
     await renderReady();
-    startRecording();
+    await startRecording();
     await screen.findByText('Recording — microphone in use');
     const meter = screen.getByRole('meter', { name: 'Microphone level' });
     expect(meter.getAttribute('aria-valuenow')).toBe('0');
@@ -667,7 +780,7 @@ describe('microphone capture', () => {
 
   it('keeps the captured clip and explains when the device is lost', async () => {
     await renderReady();
-    startRecording();
+    await startRecording();
     await screen.findByText('Recording — microphone in use');
     deferTranscription();
     act(() => lastCapture.options.onDeviceLost?.());
@@ -698,7 +811,7 @@ describe('microphone capture', () => {
         }),
     );
     const { unmount } = await renderReady();
-    startRecording();
+    await startRecording();
     await waitFor(() => expect(microphoneStart).toHaveBeenCalledOnce());
     unmount();
     await act(async () => finish());
@@ -709,7 +822,7 @@ describe('microphone capture', () => {
     const create = vi.spyOn(URL, 'createObjectURL');
     const revoke = vi.spyOn(URL, 'revokeObjectURL');
     const { unmount } = await renderReady();
-    startRecording();
+    await startRecording();
     fireEvent.click(
       await screen.findByRole('button', { name: 'Stop recording' }),
     );
@@ -727,7 +840,7 @@ describe('local transcription', () => {
     await api.setPreferences({ consentAccepted: true });
     const result = render(<RecordingWorkspace api={api} preview />);
     await screen.findByText('Recording consent accepted');
-    fireEvent.click(screen.getByRole('button', { name: 'Start recording' }));
+    await startRecording();
     fireEvent.click(
       await screen.findByRole('button', { name: 'Stop recording' }),
     );
@@ -871,7 +984,7 @@ describe('live captions', () => {
     return api;
   }
   const start = async () => {
-    fireEvent.click(screen.getByRole('button', { name: 'Start recording' }));
+    await startRecording();
     await screen.findByText('Recording — microphone in use');
   };
 
@@ -985,7 +1098,7 @@ describe('saving recordings', () => {
     return api;
   }
   const record = async () => {
-    fireEvent.click(screen.getByRole('button', { name: 'Start recording' }));
+    await startRecording();
     await screen.findByText('Recording — microphone in use');
   };
 

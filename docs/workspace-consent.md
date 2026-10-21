@@ -33,11 +33,26 @@ Minimum desktop window size: **720 × 600 pixels**, matching `src/main.ts`.
 Panels stack in narrow windows; the recorder and its status stay visible while
 scrolling. The processing indicator respects reduced-motion preferences.
 
-The consent notice explains microphone use, local storage, the planned deletion
-control, and initial model download versus audio upload. It does not claim that
+The consent notice explains microphone use, unencrypted local storage,
+retention until the student deletes a recording, the planned deletion control,
+and initial model download versus audio upload. It does not claim that
 deletion is already available. Acceptance requires a checkbox, a successful
 preference save, and a separate start action. Opening or accepting the notice
-requests no microphone permission.
+requests no microphone permission. The full
+[privacy policy](privacy-policy.md) lists where each statement comes from;
+update it when the notice changes.
+
+### Professor permission (#86)
+
+After consent, every Start opens a **Permission to record** modal
+(`src/workspace/permission-dialog.tsx`). Its checkbox reads "I confirm that
+the professor has given permission for this lecture to be recorded." and
+**Record lecture** stays disabled until it is ticked. Only that button calls
+`start(true)`; any other path to `start()` opens the modal instead, so the
+microphone and `beginAudio` are never reached without the confirmation. The
+answer is never saved: the checkbox clears each time the modal opens, so the
+next recording asks again. Cancel and Escape close it without recording and
+return focus to **Start recording**.
 
 Focus enters the notice heading. Tab/Shift+Tab stay inside the modal, and closing
 returns focus to its opener. Escape and **Not now** dismiss without consent;
@@ -169,3 +184,21 @@ Bluetooth headset mic) in `npm start`:
 Windows, macOS (since the port, and the microphone prompt) and screen-reader
 checks remain unverified. No real microphone,
 model, database or long recording was tested; those implementations are outside #2.
+
+Professor-permission modal (#86) verified on October 21, 2026, on Windows 11
+in `npm start` (isolated `--user-data-dir`, real keyboard events over the
+Chromium debugging port):
+
+- 183 tests pass, including four permission tests; three of them fail when
+  the `permitted` check in `start()` is removed.
+- Start opened the modal with the box unticked, focus on the checkbox and
+  **Record lecture** disabled. Escape, and Tab to **Cancel** then Enter, both
+  closed it with focus back on **Start recording** and no `getUserMedia` call.
+- Space ticked the box; Tab to **Record lecture** and Enter started recording
+  with focus on **Stop recording** and one `getUserMedia` call. Cancel removed
+  the `.partial` file, and the next Start asked again with the box unticked.
+- An occluded Electron window reports `visibilityState: hidden` and stops
+  animation frames, which leaves Base UI dialogs in their closing state. That
+  is a test-harness artifact: launch with
+  `--disable-features=CalculateNativeWinOcclusion` when driving the app
+  in the background.

@@ -53,6 +53,7 @@ import { filterSegments } from '../transcription/hallucination';
 import { LiveCaptioner, type LiveState } from '../transcription/live';
 import { getWhisperClient } from '../transcription/whisper-client';
 import { ConsentDialog } from './consent-dialog';
+import { PermissionDialog } from './permission-dialog';
 import { getWorkspaceApi, unwrap } from './preview-api';
 
 type Props = { api?: CatchApi; preview?: boolean };
@@ -123,6 +124,7 @@ export function RecordingWorkspace({ api, preview }: Props) {
   const [elapsed, setElapsed] = useState(0);
   const [consent, setConsent] = useState(false);
   const [consentOpen, setConsentOpen] = useState(false);
+  const [permissionOpen, setPermissionOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const actionLock = useRef(false);
   const [error, setError] = useState('');
@@ -275,7 +277,9 @@ export function RecordingWorkspace({ api, preview }: Props) {
     }
   };
 
-  const start = () =>
+  // Only the permission dialog passes `permitted`, so every recording needs
+  // the professor-permission confirmation for that lecture (#86).
+  const start = (permitted = false) =>
     perform(async () => {
       if (!client || !loaded || mode !== 'idle' || selected) return;
       // Recheck the source of truth at the start boundary, not just the button.
@@ -287,6 +291,10 @@ export function RecordingWorkspace({ api, preview }: Props) {
         return;
       }
       if (!title.trim()) return;
+      if (!permitted) {
+        setPermissionOpen(true);
+        return;
+      }
       // macOS shows its own prompt here; other platforms resolve true.
       const granted = unwrap(await client.requestMicrophoneAccess());
       if (!mounted.current) return;
@@ -805,7 +813,7 @@ export function RecordingWorkspace({ api, preview }: Props) {
                   disabled={
                     !loaded || busy || Boolean(selected) || !title.trim()
                   }
-                  onClick={start}
+                  onClick={() => void start()}
                 >
                   <Mic />
                   Start recording
@@ -1099,6 +1107,15 @@ export function RecordingWorkspace({ api, preview }: Props) {
           setConsent(true);
           setError('');
           setConsentOpen(false);
+        }}
+      />
+      <PermissionDialog
+        open={permissionOpen}
+        returnFocus={recordButton}
+        onCancel={() => setPermissionOpen(false)}
+        onConfirm={() => {
+          setPermissionOpen(false);
+          void start(true);
         }}
       />
     </div>

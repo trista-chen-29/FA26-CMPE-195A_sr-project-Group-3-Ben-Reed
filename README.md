@@ -59,6 +59,15 @@ A privacy-first desktop app that transcribes lectures into notes and actionable 
 
 ---
 
+## Privacy
+
+Catch keeps lecture audio, transcripts and tasks on your computer and asks you
+to confirm your professor's permission before every recording. See the
+[privacy policy](docs/privacy-policy.md) for what is stored, where, for how
+long, and how to delete it.
+
+---
+
 ## Getting Started
 
 ### Prerequisites

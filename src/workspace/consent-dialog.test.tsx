@@ -59,6 +59,7 @@ it('explains the local recording boundaries before acceptance', async () => {
   for (const text of [
     'Microphone access',
     'Stored on this device',
+    'Kept until you delete it',
     'Planned deletion control',
     'One initial model download',
   ]) {

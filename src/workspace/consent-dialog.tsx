@@ -1,5 +1,12 @@
 import { useEffect, useId, useRef, useState, type RefObject } from 'react';
-import { Download, HardDrive, Mic, ShieldCheck, Trash2 } from 'lucide-react';
+import {
+  Clock,
+  Download,
+  HardDrive,
+  Mic,
+  ShieldCheck,
+  Trash2,
+} from 'lucide-react';
 import { Alert } from '../components/ui/alert';
 import { Button } from '../components/ui/button';
 import { Checkbox } from '../components/ui/checkbox';
@@ -29,7 +36,12 @@ const details = [
   {
     icon: HardDrive,
     title: 'Stored on this device',
-    body: 'Recordings, transcripts and tasks are intended to be saved locally. Student audio and lecture content are not uploaded to a server.',
+    body: 'Recordings, transcripts and tasks are saved in Catch’s app-data folder and transcribed on this device. Lecture audio and content are never uploaded. Catch does not encrypt them, so anyone who can sign in to this computer account can open them.',
+  },
+  {
+    icon: Clock,
+    title: 'Kept until you delete it',
+    body: 'Catch never deletes a recording on its own. Uninstalling Catch may leave recordings on this device.',
   },
   {
     icon: Trash2,
@@ -112,8 +124,9 @@ export function ConsentDialog({
           Before you record
         </DialogTitle>
         <DialogDescription className="mt-3 leading-relaxed">
-          Your lecture belongs on your device. Here is how Catch handles it. Get
-          your instructor’s permission before recording a lecture.
+          Your lecture belongs on your device. Here is how Catch handles it.
+          Before each recording, Catch asks you to confirm your professor’s
+          permission.
         </DialogDescription>
         <ul className="my-2">
           {details.map(({ icon: Icon, title, body }) => (
