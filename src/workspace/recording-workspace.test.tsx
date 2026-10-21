@@ -94,13 +94,11 @@ beforeEach(() => {
   whisper.transcribe
     .mockReset()
     .mockResolvedValue(whisperResult('Hello class.'));
-  whisper.load
-    .mockReset()
-    .mockResolvedValue({
-      backend: 'webgpu',
-      encoder: 'fp16',
-      decoder: 'webgpu',
-    });
+  whisper.load.mockReset().mockResolvedValue({
+    backend: 'webgpu',
+    encoder: 'fp16',
+    decoder: 'webgpu',
+  });
   whisper.listeners.clear();
   whisper.onProgress.mockReset().mockImplementation((listener) => {
     whisper.listeners.add(listener);
@@ -663,6 +661,35 @@ describe('microphone capture', () => {
     expect(meter.getAttribute('aria-valuenow')).toBe('0');
     act(() => lastCapture.options.onLevel?.(0.42));
     expect(meter.getAttribute('aria-valuenow')).toBe('42');
+  });
+
+  it('asks before the window closes mid-recording', async () => {
+    await renderReady();
+    const close = vi.spyOn(window, 'close').mockImplementation(() => {});
+    const blocked = () => {
+      const unload = new Event('beforeunload', { cancelable: true });
+      act(() => void window.dispatchEvent(unload));
+      return unload.defaultPrevented;
+    };
+    const ask = () =>
+      screen.findByRole('dialog', { name: 'A lecture is still recording' });
+    expect(blocked()).toBe(false);
+    startRecording();
+    await screen.findByText('Recording — microphone in use');
+
+    expect(blocked()).toBe(true);
+    fireEvent.click(
+      within(await ask()).getByRole('button', { name: 'Keep recording' }),
+    );
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(screen.getByText('Recording — microphone in use')).toBeTruthy();
+
+    expect(blocked()).toBe(true);
+    fireEvent.click(
+      within(await ask()).getByRole('button', { name: 'Close anyway' }),
+    );
+    expect(close).toHaveBeenCalledOnce();
+    expect(blocked()).toBe(false);
   });
 
   it('keeps the captured clip and explains when the device is lost', async () => {
