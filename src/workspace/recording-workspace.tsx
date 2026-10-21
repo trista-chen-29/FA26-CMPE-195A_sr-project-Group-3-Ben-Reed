@@ -52,6 +52,7 @@ import {
 import { filterSegments } from '../transcription/hallucination';
 import { LiveCaptioner, type LiveState } from '../transcription/live';
 import { getWhisperClient } from '../transcription/whisper-client';
+import { CloseRecordingDialog } from './close-recording-dialog';
 import { ConsentDialog } from './consent-dialog';
 import { PermissionDialog } from './permission-dialog';
 import { getWorkspaceApi, unwrap } from './preview-api';
@@ -125,6 +126,8 @@ export function RecordingWorkspace({ api, preview }: Props) {
   const [consent, setConsent] = useState(false);
   const [consentOpen, setConsentOpen] = useState(false);
   const [permissionOpen, setPermissionOpen] = useState(false);
+  const [closeOpen, setCloseOpen] = useState(false);
+  const leaving = useRef(false);
   const [busy, setBusy] = useState(false);
   const actionLock = useRef(false);
   const [error, setError] = useState('');
@@ -226,6 +229,19 @@ export function RecordingWorkspace({ api, preview }: Props) {
       250,
     );
     return () => window.clearInterval(timer);
+  }, [capture]);
+
+  // Closing, quitting or reloading would end the recording unsaved. Blocking
+  // the unload makes Electron cancel it silently, so the workspace asks.
+  useEffect(() => {
+    if (!capture) return;
+    const block = (event: BeforeUnloadEvent) => {
+      if (leaving.current) return;
+      event.preventDefault();
+      setCloseOpen(true);
+    };
+    window.addEventListener('beforeunload', block);
+    return () => window.removeEventListener('beforeunload', block);
   }, [capture]);
 
   useEffect(
@@ -1116,6 +1132,15 @@ export function RecordingWorkspace({ api, preview }: Props) {
         onConfirm={() => {
           setPermissionOpen(false);
           void start(true);
+        }}
+      />
+      <CloseRecordingDialog
+        open={closeOpen && capture !== null}
+        returnFocus={stopButton}
+        onKeep={() => setCloseOpen(false)}
+        onClose={() => {
+          leaving.current = true;
+          window.close();
         }}
       />
     </div>
