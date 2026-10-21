@@ -1,4 +1,4 @@
-import { app, BrowserWindow, session } from 'electron';
+import { app, BrowserWindow, powerSaveBlocker, session } from 'electron';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import started from 'electron-squirrel-startup';
@@ -67,7 +67,19 @@ const createWindow = () => {
 // Some APIs can only be used after this event occurs.
 if (!started && isPrimaryInstance) {
   app.whenReady().then(async () => {
-    const store = await CatchStore.open(app.getPath('userData'));
+    // An idle laptop would otherwise sleep partway through a 75-minute
+    // lecture. 'prevent-app-suspension' still lets the screen turn off.
+    // ponytail: a recording abandoned by a crashed window keeps the computer
+    // awake until Catch quits; #10's startup recovery owns those recordings.
+    let sleepBlocker: number | undefined;
+    const store = await CatchStore.open(app.getPath('userData'), {
+      onRecordingChange: (recording) => {
+        if (sleepBlocker !== undefined) powerSaveBlocker.stop(sleepBlocker);
+        sleepBlocker = recording
+          ? powerSaveBlocker.start('prevent-app-suspension')
+          : undefined;
+      },
+    });
     registerIpc(store, rendererEntryUrl);
     installPermissionHandlers(
       session.defaultSession,
