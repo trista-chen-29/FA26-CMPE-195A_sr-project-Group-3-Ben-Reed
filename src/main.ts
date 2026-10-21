@@ -5,7 +5,10 @@ import started from 'electron-squirrel-startup';
 import { installPermissionHandlers } from './main/permissions';
 
 import { registerIpc } from './main/ipc';
-import { acquireSingleInstanceLock } from './main/lifecycle';
+import {
+  acquireSingleInstanceLock,
+  showExistingWindow,
+} from './main/lifecycle';
 import { isTrustedRendererUrl } from './main/security';
 import { CatchStore } from './main/storage/store';
 
@@ -74,6 +77,9 @@ if (!started && isPrimaryInstance) {
       MAIN_WINDOW_VITE_DEV_SERVER_URL,
     );
     createWindow();
+    app.on('second-instance', () =>
+      showExistingWindow(BrowserWindow.getAllWindows()[0]),
+    );
 
     // On OS X it's common to re-create a window in the app when the
     // dock icon is clicked and there are no other windows open.
