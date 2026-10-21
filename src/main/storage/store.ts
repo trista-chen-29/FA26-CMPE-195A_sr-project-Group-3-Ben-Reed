@@ -65,6 +65,10 @@ type CatchStoreOptions = {
   persistDatabase?: PersistDatabase;
 };
 
+/**
+ * Saves the database safely. Catch writes a complete temporary copy first, then
+ * replaces the old database only after that copy is ready.
+ */
 async function writeDatabaseFile(
   data: Uint8Array,
   paths: StoragePaths,
@@ -79,6 +83,7 @@ async function writeDatabaseFile(
   }
 }
 
+/** A storage error that is safe to show without exposing private information. */
 export class StorageError extends Error {
   constructor(
     readonly code: AppError['code'],
@@ -89,6 +94,10 @@ export class StorageError extends Error {
 }
 
 export class CatchStore {
+  /**
+   * Creates the store after its folders and database are ready. Other files
+   * should call `CatchStore.open()` instead of using this directly.
+   */
   private constructor(
     private database: Database,
     readonly paths: StoragePaths,
@@ -98,6 +107,10 @@ export class CatchStore {
 
   private writeTail: Promise<unknown> = Promise.resolve();
 
+  /**
+   * Opens the saved database, or creates it on the first run. Missing tables and
+   * settings are added without deleting anything already saved.
+   */
   static async open(
     root: string,
     options: CatchStoreOptions = {},
@@ -127,6 +140,7 @@ export class CatchStore {
     return store;
   }
 
+  /** Lists saved recordings from newest to oldest without loading their tasks. */
   async listRecordings(): Promise<RecordingSummary[]> {
     return this.rows<RecordingRow>(
       `SELECT id, title, started_at, time_zone, duration_ms, audio_mime_type,
@@ -136,10 +150,12 @@ export class CatchStore {
     ).map((row) => this.summary(row));
   }
 
+  /** Loads one recording with its transcript and tasks, or returns `null`. */
   async getRecording(id: string): Promise<Recording | null> {
     return this.readRecording(id);
   }
 
+  /** Combines one recording row and its task rows into a complete recording. */
   private readRecording(id: string): Recording | null {
     const row = this.one<RecordingRow>(
       `SELECT id, title, started_at, time_zone, duration_ms, audio_mime_type,
@@ -173,10 +189,16 @@ export class CatchStore {
     };
   }
 
+  /**
+   * Saves changes to a recording and its tasks together. It rejects an edit
+   * based on an older revision so newer work is not overwritten.
+   */
   async updateRecording(input: RecordingUpdate): Promise<Recording> {
     await this.transaction(() => {
       const current = this.readRecording(input.id);
       if (!current) throw new StorageError('NOT_FOUND', 'Recording not found.');
+      // The revision is like an edition number. An edit based on an older
+      // edition must not overwrite a newer transcript.
       if (current.revision !== input.baseRevision) {
         throw new StorageError(
           'CONFLICT',
@@ -232,6 +254,10 @@ export class CatchStore {
     return updated;
   }
 
+  /**
+   * Deletes a recording's audio and database entry. Its tasks are deleted with
+   * it, and asking to delete an already-missing recording is still successful.
+   */
   async deleteRecording(id: string): Promise<void> {
     const recording = await this.getRecording(id);
     if (!recording) return;
@@ -251,6 +277,10 @@ export class CatchStore {
     });
   }
 
+  /**
+   * Starts a recording with a safe generated ID and an empty temporary audio
+   * file. It is not added to the database until Stop finishes successfully.
+   */
   async beginAudio(input: AudioBegin): Promise<{ recordingId: string }> {
     const recordingId = crypto.randomUUID();
     const partialPath = path.join(
@@ -268,6 +298,10 @@ export class CatchStore {
     return { recordingId };
   }
 
+  /**
+   * Adds the next piece of audio. Pieces must arrive in order, and each waits
+   * its turn so two writes cannot become mixed together.
+   */
   async appendAudio(input: AudioAppend): Promise<void> {
     await this.enqueueWrite(async () => {
       const partial = this.partials.get(input.recordingId);
@@ -284,10 +318,15 @@ export class CatchStore {
     });
   }
 
+  /** Waits its turn, then turns the unfinished capture into a saved recording. */
   async finalizeAudio(input: AudioFinalize): Promise<Recording> {
     return this.enqueueWrite(() => this.finalizeQueuedAudio(input));
   }
 
+  /**
+   * Checks that every audio piece arrived, gives the file its final name, and
+   * adds the recording to SQLite. It keeps the audio if saving SQLite fails.
+   */
   private async finalizeQueuedAudio(input: AudioFinalize): Promise<Recording> {
     const partial = this.partials.get(input.recordingId);
     if (!partial)
@@ -298,6 +337,7 @@ export class CatchStore {
     const audioPath = this.audioPath(input.recordingId, partial.mimeType);
     let movedToFinalPath = false;
     try {
+      // Ask the operating system for the size instead of loading the lecture.
       const audio = await stat(partial.path);
       await rename(partial.path, audioPath);
       movedToFinalPath = true;
@@ -322,6 +362,7 @@ export class CatchStore {
     } catch (error) {
       if (movedToFinalPath) {
         try {
+          // Move the audio back to its temporary name so saving can be retried.
           await rename(audioPath, partial.path);
         } catch {
           // Keep the completed audio at its final path for startup recovery.
@@ -338,6 +379,10 @@ export class CatchStore {
     return recording;
   }
 
+  /**
+   * Deletes an unfinished recording without adding it to the database. Calling
+   * Cancel again is safe even when the temporary file is already gone.
+   */
   async cancelAudio(id: string): Promise<void> {
     await this.enqueueWrite(async () => {
       const partial = this.partials.get(id);
@@ -346,6 +391,10 @@ export class CatchStore {
     });
   }
 
+  /**
+   * Reads one small section of a saved audio file. An empty result means the
+   * caller reached the end, so the whole lecture never needs to load at once.
+   */
   async readAudio(input: AudioRead): Promise<Uint8Array> {
     const recording = await this.getRecording(input.recordingId);
     if (!recording) throw new StorageError('NOT_FOUND', 'Audio not found.');
@@ -355,6 +404,7 @@ export class CatchStore {
         'r',
       );
       try {
+        // Return only this requested section, not the entire lecture.
         const bytes = Buffer.alloc(input.length);
         const { bytesRead } = await audio.read(
           bytes,
@@ -371,6 +421,7 @@ export class CatchStore {
     }
   }
 
+  /** Loads saved preferences and fills in defaults for anything not saved yet. */
   async getPreferences(): Promise<Preferences> {
     const stored = this.rows<{ key: keyof Preferences; value: string }>(
       'SELECT key, value FROM settings',
@@ -380,10 +431,12 @@ export class CatchStore {
         ...preferences,
         [setting.key]: setting.value === 'true',
       }),
+      // Start with the defaults, then replace them with saved choices.
       { ...defaultPreferences },
     );
   }
 
+  /** Saves the provided preference changes and returns the complete settings. */
   async setPreferences(patch: PreferencesPatch): Promise<Preferences> {
     await this.transaction(() => {
       Object.entries(patch).forEach(([key, value]) => {
@@ -397,6 +450,7 @@ export class CatchStore {
     return this.getPreferences();
   }
 
+  /** Returns the approved Catch folders that the settings screen may reveal. */
   storageInfo(): StorageInfo {
     return {
       recordings: this.paths.recordings,
@@ -405,7 +459,13 @@ export class CatchStore {
     };
   }
 
+  /**
+   * Makes sure the required tables, indexes, and default settings exist. It
+   * refuses a database from a newer Catch version that this code cannot read.
+   */
   private migrate(): void {
+    // Every task belongs to a recording, like a bookmark belongs to a book.
+    // Deleting the recording also removes those tasks.
     this.database.run('PRAGMA foreign_keys = ON');
     this.database.run(
       `CREATE TABLE IF NOT EXISTS schema_version (version INTEGER NOT NULL);
@@ -458,16 +518,25 @@ export class CatchStore {
     }
   }
 
+  /** Sends one database change through the single-file write line. */
   private transaction(operation: () => void): Promise<void> {
     return this.enqueueWrite(() => this.runTransaction(operation));
   }
 
+  /**
+   * Places one change in line behind earlier changes. If it fails, its caller
+   * sees the error, but later changes are still allowed to take their turn.
+   */
   private enqueueWrite<T>(operation: () => Promise<T>): Promise<T> {
     const next = this.writeTail.then(operation);
     this.writeTail = next.catch(() => undefined);
     return next;
   }
 
+  /**
+   * Saves a group of database changes as one unit. If any part fails, Catch
+   * restores the copy it made before the changes started.
+   */
   private async runTransaction(operation: () => void): Promise<void> {
     const before = this.database.export();
     try {
@@ -481,6 +550,7 @@ export class CatchStore {
       } catch {
         // The transaction may have committed before an atomic file write failed.
       }
+      // Return memory to the same version that is still safely stored on disk.
       this.database.close();
       const SQL = await inlineInitSqlJs();
       this.database = new SQL.Database(before);
@@ -489,10 +559,12 @@ export class CatchStore {
     }
   }
 
+  /** Turns the in-memory database into bytes and saves them to disk. */
   private async persist(): Promise<void> {
     await this.persistDatabase(this.database.export(), this.paths);
   }
 
+  /** Runs a safe SQL read and returns all matching rows. */
   private rows<T>(sql: string, parameters: Array<string | number> = []): T[] {
     const statement = this.database.prepare(sql, parameters);
     const rows: T[] = [];
@@ -504,6 +576,7 @@ export class CatchStore {
     return rows;
   }
 
+  /** Runs a SQL read and returns the first match, or `null` if none exists. */
   private one<T>(
     sql: string,
     parameters: Array<string | number> = [],
@@ -511,6 +584,7 @@ export class CatchStore {
     return this.rows<T>(sql, parameters)[0] ?? null;
   }
 
+  /** Turns a database row into the smaller recording summary used by the UI. */
   private summary(row: RecordingRow): RecordingSummary {
     return {
       id: row.id,
@@ -527,6 +601,7 @@ export class CatchStore {
     };
   }
 
+  /** Chooses the correct filename ending for an approved audio format. */
   private audioPath(id: string, mimeType: string): string {
     const extension = mimeType.includes('ogg')
       ? 'ogg'
