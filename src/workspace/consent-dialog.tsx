@@ -130,9 +130,9 @@ export function ConsentDialog({
         </ul>
         {preview && (
           <p className="mb-4 rounded-md border border-lavender/30 bg-lavender/10 p-3 text-xs leading-relaxed">
-            This workspace currently uses sample data. No microphone, model
-            download or real recording is started. Sample lectures stay in
-            memory; only your consent choice is saved.
+            In this workspace, recordings stay in memory and are discarded when
+            you reload. They are transcribed on this device; tasks are not
+            extracted yet. Only your consent choice is saved.
           </p>
         )}
         <div className="flex items-start gap-3">

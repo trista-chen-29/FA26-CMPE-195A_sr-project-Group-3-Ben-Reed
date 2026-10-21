@@ -1,0 +1,209 @@
+# Local transcription (#5)
+
+Catch transcribes recordings on the device with
+[`onnx-community/whisper-base.en`](https://huggingface.co/onnx-community/whisper-base.en)
+through Transformers.js 4.3.1 in a Web Worker. Audio and transcripts never
+leave the device; the only network traffic is the one-time model download from
+the Hugging Face Hub.
+
+## Flow
+
+1. Stop hands the recorded clip to `decodeForWhisper` (`src/audio/decode.ts`).
+   `decodeAudioData` on a 16 kHz `OfflineAudioContext` decodes and resamples
+   with the browser's band-limited resampler. Multi-channel audio is rendered
+   into one channel using the Web Audio "speakers" down-mix (stereo becomes
+   (L + R) / 2). Mono input skips the second render. Offline contexts never open
+   an output device.
+2. `WhisperClient` (`src/transcription/whisper-client.ts`) creates the worker on
+   first use and keeps it, so the model stays loaded between recordings. It
+   sends one request at a time and transfers the audio buffer. A
+   `replaceable` request supersedes waiting replaceable ones, which live
+   captions will use to process only the latest audio.
+3. The worker (`whisper.worker.ts`) delegates to `createWhisperEngine`, which
+   picks the backend, loads the model once (a failed load can be retried) and
+   runs inference with 30 s windows, 5 s stride and timestamps. Results use
+   `TranscriptionResult` from `src/shared/contracts.ts`.
+4. Errors are typed (`download-failed`, `init-failed`, `invalid-audio`,
+   `inference-failed`) and their messages never contain audio or transcript
+   text. A failed recording keeps its clip and offers Retry.
+
+## Backend and precision
+
+| Condition                         | Encoder       | Decoder    | Download |
+| --------------------------------- | ------------- | ---------- | -------- |
+| WebGPU adapter with `shader-f16`  | WebGPU, fp16  | WebGPU, q4 | ~165 MB  |
+| WebGPU adapter without it         | WebGPU, fp32  | WebGPU, q4 | ~206 MB  |
+| Intel adapter (any OS)            | WebGPU, fp16¹ | WASM, q8   | ~95 MB   |
+| No adapter, or a fallback adapter | WASM, q8      | WASM, q8   | ~77 MB   |
+
+¹ fp32 (~136 MB) without `shader-f16`.
+
+Whisper's encoder is sensitive to quantization, so WebGPU never uses q8 for it.
+Fallback adapters (SwiftShader) run on the CPU and are rejected.
+
+On Intel GPUs the decoder runs on WASM (`wasmDecoderVendors` in
+`whisper-engine.ts`). On an Iris Xe laptop (Fedora 44, Mesa 26.2.4), ONNX
+Runtime's WebGPU decoder returned near-empty or garbled text that changed from
+run to run, while the WebGPU encoder was correct. Precision, graph
+optimizations, hiding the `subgroups` feature or the Intel vendor, Dawn Vulkan
+toggles, dispatch batching, buffer cache modes and ONNX Runtime 1.30 vs the
+1.31 nightly made no difference; moving any one of several op types to the CPU
+fixed it, which points to a GPU synchronization or buffer-lifetime bug rather
+than one kernel. It matches
+[onnxruntime#24442](https://github.com/microsoft/onnxruntime/issues/24442)
+(wrong WebGPU results in Electron on Intel). The split transcribes a 4–15 s
+slice in 0.8–1.9 s there, against 3–4 s on WASM alone. AMD GPUs are
+unaffected.
+
+On Linux, `main.ts` adds `--enable-unsafe-webgpu` and
+`--enable-features=Vulkan`. Without both, Chromium offers no adapter or only
+SwiftShader on most GPUs. macOS and Windows enable WebGPU by default.
+
+## Offline use
+
+- Model files are cached with the browser Cache API (`transformers-cache`),
+  per origin: the dev server and the packaged `file://` app have separate
+  caches.
+- Transformers.js would load the ONNX runtime
+  (`ort-wasm-simd-threaded.asyncify.{mjs,wasm}`, ~27 MB) from a CDN. The worker
+  imports both files as Vite assets and sets `wasmPaths`, so they ship inside
+  the app.
+
+## Real-model check
+
+October 18, 2026, Fedora Linux, AMD Radeon RX 9060 XT (RDNA 4, Vulkan),
+16 CPU threads. Input: a 31.5 s synthetic lecture generated with `espeak-ng`
+(no real recordings), played into the app in place of the microphone.
+
+| Run                                      | Backend     | Stop → transcript |
+| ---------------------------------------- | ----------- | ----------------- |
+| Dev, empty cache (includes download)     | WebGPU fp16 | 5.3 s             |
+| Dev, offline (DNS blocked), cached       | WebGPU fp16 | 3.0 s             |
+| Dev, `--disable-gpu` (includes download) | WASM q8     | 9.3 s             |
+| Packaged, empty cache                    | WebGPU fp16 | 5.3 s             |
+| Packaged, offline, cached                | WebGPU fp16 | 2.8 s             |
+
+Per-pass inference (median of 3, warm model) from the earlier benchmark:
+2 s audio in 148 ms (WebGPU fp16) vs 1,517 ms (WASM q8); 10 s in 363 ms vs
+1,903 ms; 30 s in 833 ms vs 2,770 ms.
+
+Accuracy on the robotic espeak voice is mediocre for every backend ("time and
+pace" for "time and space"); WASM q8 degraded further at the end of the clip.
+This is a speed check, not a quality verdict: re-check with natural speech.
+
+The packaged app contains no `node_modules` (`onnxruntime-node` from the
+Transformers.js dependency tree is not bundled); the asar holds the worker and
+the ONNX runtime assets.
+
+## Not yet covered
+
+- Long lectures: the whole clip is decoded in memory (~288 MB of 16 kHz PCM for
+  75 minutes, plus decoding overhead). Bounded chunked decoding is the remaining
+  #5 section.
+- macOS and Windows backends, integrated laptop GPUs, and natural-speech
+  accuracy are unverified.
+
+## Live captions (#6)
+
+Live captions are on by default (`Preferences.liveTranscript`, toggled in the
+recorder card) and change nothing about the recording itself.
+
+1. With captions on, `startMicrophone` runs its `AudioContext` at 16 kHz
+   (Chromium resamples the 48 kHz track) and adds `pcm-tap.worklet.js`, an
+   AudioWorklet with no outputs that posts 100 ms mono blocks.
+2. `LiveCaptioner` (`src/transcription/live.ts`) keeps a window of at most
+   ~15 s. Whenever the worker is free and 300 ms of new audio has arrived, it
+   re-transcribes the window as a `replaceable` request: the result is the
+   grey provisional text.
+3. `findCut` (`src/audio/segmenter.ts`) looks for a pause of at least 400 ms
+   once the window passes 5 s, and forces a cut at the quietest point of the
+   last 3 s at 15 s. The audio before the cut is committed with a normal
+   request, which is never dropped; committed text is shown in seq order and
+   the provisional text stays on screen until its commit lands.
+4. Audio without enough speech is never sent to the model, speech is trimmed
+   of surrounding noise, and invented text is filtered (see "Noise and
+   invented text" below).
+5. A commit never erases text the user already saw. If it fails, comes back
+   empty or is filtered, the provisional text for the audio before the cut
+   (by Whisper chunk timestamps) is kept as that segment's text. A slice that
+   misses the 250 ms speech minimum on its own is still sent when the
+   provisional pass heard words in it: a distant lecturer can sit just above
+   the noise floor. In dev builds each commit logs a `[live] commit` line
+   with numbers only (outcome, slice and speech ms, floor, threshold, text
+   lengths) for tuning against real rooms.
+6. Recording start calls `load()`, so captions are not held up by loading the
+   model. The label shows loading progress, then "Live · ~N s behind".
+7. After Stop, the full-clip transcription replaces the live text. If it fails
+   or returns nothing, the live text is kept and an alert says so.
+
+Quiet frames (for finding cuts) are below max(0.002, min(2.5 × the
+15th-percentile frame RMS, 0.35 × the median)), so pauses are found in noisy
+rooms without continuous speech reading as quiet.
+
+### Noise and invented text
+
+Whisper turns noise into text: "Thank you.", "You", "The", or decoding loops
+such as one phrase repeated 22 times. A fixed silence threshold (0.006 RMS)
+let steady room noise (~0.012–0.017 RMS from a fan or headset) through, so
+both live captions and the full pass invented text. Three guards apply now:
+
+1. **Speech gate** (`speechRegion`, `NoiseFloor` in `segmenter.ts`). The
+   noise floor is the 10th-percentile 30 ms frame level over the last 10 s;
+   gaps between words expose the noise underneath speech. A frame is speech
+   at or above max(0.006, 3 × floor), about +10 dB over the room. Audio with
+   under 250 ms of speech is not sent to the model.
+2. **Trimming.** Speech is sent with 200 ms before and 300 ms after it, not
+   the noise beyond, because Whisper appends invented words to trailing noise.
+   Committed segment timestamps follow the trimmed range.
+3. **Text filters** (`hallucination.ts`). Non-speech markers are removed;
+   output with few distinct word trigrams (a loop) is dropped; Whisper's stock
+   noise phrases ("Thank you.", "Thanks for watching!", "You", …) are dropped
+   only when the audio held under 1 s of speech, so a lecturer clearly saying
+   "Thank you" is kept.
+
+The full pass after Stop builds a speech map of the whole clip (floor taken
+over the clip) before handing the samples to the worker. A clip without
+speech skips the model and shows "No speech detected"; transcript chunks
+whose time range (±200 ms) held under 250 ms of speech are dropped, and the
+text filters apply to the rest.
+
+Measured with a 37 s fixture of two espeak sentences in brown noise
+(~0.012 RMS, ~0.017 in noise-only stretches):
+
+|                                       | Before                                                          | After                                       |
+| ------------------------------------- | --------------------------------------------------------------- | ------------------------------------------- |
+| Live text in 30 s of noise-only audio | "The", "You", "So, we're going to be in the water.", a 22× loop | none                                        |
+| Full pass                             | second sentence lost ("free capture free before Thursday.")     | second sentence garbled and partly repeated |
+
+The remaining full-pass error comes from Whisper merging its overlapping
+30 s windows over noisy audio, not from noise-only text. Transcribing detected
+speech regions separately would avoid it and is planned with bounded
+long-lecture chunking. Energy gating does not handle non-stationary noise
+(typing, chatter, chairs) as well as a neural VAD such as Silero would.
+
+### Measured latency
+
+October 18, 2026, same machine. A 34 s espeak fixture of eight sentences, each
+followed by ~1.2 s of silence, was played into the app in place of the
+microphone. Latency is the time from the last audible sample of a sentence to
+its final word appearing in the transcript panel (polled every 50 ms).
+
+| Backend          | Median | Worst (8 sentences) | Full pass after Stop |
+| ---------------- | ------ | ------------------- | -------------------- |
+| WebGPU fp16 + q4 | 166 ms | 381 ms              | 1.7 s                |
+| WASM q8          | 4.1 s  | 5.0 s               | 6.3 s                |
+
+With the speech gate (same fixture, WebGPU): median 316 ms, worst 462 ms,
+full pass 1.8 s.
+
+WebGPU meets the 2 s target with a wide margin; CPU-only machines do not. The
+lag label is a lower bound: it is the age of the newest captioned audio when
+its text arrives, and a word can wait up to one more pass (it read ~0.8 s on
+WebGPU and 1.7–3.4 s on WASM in these runs). Live text has more errors than
+the full pass ("what a time" for "one at a time"), which the full pass fixes.
+
+Progress events fire for cached model reads as well as downloads, so the UI
+says "loading" rather than "downloading".
+
+Not covered: mid-sentence word latency, natural speech, integrated GPUs, a
+75-minute session's GPU load and battery use, and macOS/Windows.

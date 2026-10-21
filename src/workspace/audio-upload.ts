@@ -1,0 +1,141 @@
+// Streams one recording into storage through the shared API (#3, #4):
+// beginAudio -> appendAudio* -> finalizeAudio | cancelAudio. Main rejects a
+// chunk that is not exactly the next sequence number, so appends run one at
+// a time, in order, behind the begin call.
+import type { CatchApi } from '../shared/api';
+import {
+  MAX_AUDIO_CHUNK_BYTES,
+  type AppError,
+  type AudioBegin,
+  type Recording,
+  type Result,
+} from '../shared/contracts';
+
+export class AudioUploadError extends Error {
+  constructor(readonly error: AppError) {
+    super(error.message);
+    this.name = 'AudioUploadError';
+  }
+}
+
+function value<T>(result: Result<T>): T {
+  if (!result.ok) throw new AudioUploadError(result.error);
+  return result.value;
+}
+
+export class AudioUpload {
+  private readonly begun: Promise<string>;
+  private queue: Promise<unknown>;
+  private sent = 0;
+  private failure: AudioUploadError | undefined;
+  private settled = false;
+
+  // `onError` fires once if storage rejects a chunk, so the caller can stop
+  // recording instead of capturing audio that will never be saved.
+  constructor(
+    private readonly api: CatchApi,
+    begin: AudioBegin,
+    private readonly onError: (error: AudioUploadError) => void = () => {},
+  ) {
+    this.begun = api
+      .beginAudio(begin)
+      .then((result) => value(result).recordingId);
+    this.queue = this.begun.catch((error: unknown) => this.fail(error));
+  }
+
+  append(chunk: Blob) {
+    if (this.settled || this.failure) return;
+    this.queue = this.queue
+      .then(async () => {
+        if (this.failure) return;
+        const recordingId = await this.begun;
+        const bytes = new Uint8Array(await chunk.arrayBuffer());
+        // MediaRecorder chunks are ~8 KB at 64 kbps; split defensively anyway.
+        for (
+          let offset = 0;
+          offset < bytes.byteLength;
+          offset += MAX_AUDIO_CHUNK_BYTES
+        ) {
+          value(
+            await this.api.appendAudio({
+              recordingId,
+              seq: this.sent,
+              bytes: bytes.subarray(offset, offset + MAX_AUDIO_CHUNK_BYTES),
+            }),
+          );
+          this.sent++;
+        }
+      })
+      .catch((error: unknown) => this.fail(error));
+  }
+
+  // Waits for every append, then creates the stored recording.
+  async finish(details: {
+    durationMs: number;
+    title: string;
+  }): Promise<Recording> {
+    this.settled = true;
+    await this.queue;
+    if (this.failure) throw this.failure;
+    const recordingId = await this.begun;
+    if (this.sent === 0) {
+      await this.cancel();
+      throw new AudioUploadError({
+        code: 'INVALID_INPUT',
+        message: 'The recording was too short to save.',
+      });
+    }
+    return value(
+      await this.api.finalizeAudio({
+        recordingId,
+        chunkCount: this.sent,
+        durationMs: Math.round(details.durationMs),
+        title: details.title,
+      }),
+    );
+  }
+
+  // Discards the partial file. Safe to call at any time and more than once.
+  async cancel() {
+    this.settled = true;
+    await this.queue;
+    const recordingId = await this.begun.catch(() => undefined);
+    if (recordingId) await this.api.cancelAudio({ recordingId });
+  }
+
+  private fail(error: unknown) {
+    if (this.failure) return;
+    this.failure =
+      error instanceof AudioUploadError
+        ? error
+        : new AudioUploadError({
+            code: 'STORAGE_FAILED',
+            message: 'The recording could not be saved.',
+          });
+    if (!this.settled) this.onError(this.failure);
+  }
+}
+
+// Reads a stored recording back in ranges main accepts.
+export async function readRecordingAudio(
+  api: CatchApi,
+  recording: Pick<Recording, 'id' | 'audio'>,
+): Promise<Blob> {
+  const parts: Uint8Array<ArrayBuffer>[] = [];
+  for (let offset = 0; offset < recording.audio.byteLength; ) {
+    const bytes = value(
+      await api.readAudio({
+        recordingId: recording.id,
+        offset,
+        length: Math.min(
+          MAX_AUDIO_CHUNK_BYTES,
+          recording.audio.byteLength - offset,
+        ),
+      }),
+    );
+    if (!bytes.byteLength) break;
+    parts.push(new Uint8Array(bytes));
+    offset += bytes.byteLength;
+  }
+  return new Blob(parts, { type: recording.audio.mimeType });
+}

@@ -210,7 +210,9 @@ export const Preferences = z.strictObject({
 export type Preferences = z.infer<typeof Preferences>;
 export const defaultPreferences: Preferences = {
   consentAccepted: false,
-  liveTranscript: false,
+  // Live captions are on unless the student turns them off; the full-clip
+  // transcript after Stop is produced either way.
+  liveTranscript: true,
 };
 export const PreferencesPatch = Preferences.partial(); // unknown keys rejected
 export type PreferencesPatch = z.infer<typeof PreferencesPatch>;

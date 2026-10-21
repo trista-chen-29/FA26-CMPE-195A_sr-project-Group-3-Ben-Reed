@@ -192,7 +192,7 @@ describe('mock api: recordings', () => {
     const api = createMockApi();
     expect(value(await api.getPreferences())).toEqual({
       consentAccepted: false,
-      liveTranscript: false,
+      liveTranscript: true,
     });
     expect(
       value(await api.setPreferences({ consentAccepted: true }))
