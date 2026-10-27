@@ -1,10 +1,35 @@
 # Local transcription (#5)
 
-Catch transcribes recordings on the device with
-[`onnx-community/whisper-base.en`](https://huggingface.co/onnx-community/whisper-base.en)
-through Transformers.js 4.3.1 in a Web Worker. Audio and transcripts never
-leave the device; the only network traffic is the one-time model download from
-the Hugging Face Hub.
+Catch transcribes recordings on the device with one of two explicitly reviewed
+English Whisper models through Transformers.js 4.3.1 in a Web Worker. Audio
+and transcripts never leave the device; the only network traffic is model-file
+downloads from the Hugging Face Hub.
+
+## Supported models and selection (#85)
+
+| Setting              | Exact model ID                                                                            | Use                                                      | Approximate first download¹ |
+| -------------------- | ----------------------------------------------------------------------------------------- | -------------------------------------------------------- | --------------------------- |
+| Whisper Base English | [`onnx-community/whisper-base.en`](https://huggingface.co/onnx-community/whisper-base.en) | Default; preferred balance of quality and speed          | 80–210 MB                   |
+| Whisper Tiny English | [`onnx-community/whisper-tiny.en`](https://huggingface.co/onnx-community/whisper-tiny.en) | Faster and lighter, but normally less accurate than Base | 44–123 MB                   |
+
+¹ The exact files depend on the selected backend and precision. Before an
+uncached switch, Catch uses Transformers.js
+[`ModelRegistry`](https://huggingface.co/docs/transformers.js/api/utils/model_registry)
+to calculate the bytes missing for that device and asks for confirmation.
+Arbitrary model IDs are not accepted by the shared preference schema or the
+worker.
+
+The active model is visible in Settings and persists in SQLite. A switch is
+allowed only while the recorder and transcription queue are idle. Catch probes
+cache state in a short-lived worker, then disposes the active pipeline and waits
+for its acknowledgement before starting the replacement. The preference is
+saved only after the replacement loads. A download or initialization failure
+restores the previous selection, leaves Settings open and can be retried. A
+terminated worker's late messages are ignored.
+
+Changing the model affects live captions and full-pass transcription for future
+work only. Existing transcripts and tasks are not rewritten; retranscription is
+still an explicit Retry action.
 
 ## Flow
 
@@ -14,11 +39,12 @@ the Hugging Face Hub.
    into one channel using the Web Audio "speakers" down-mix (stereo becomes
    (L + R) / 2). Mono input skips the second render. Offline contexts never open
    an output device.
-2. `WhisperClient` (`src/transcription/whisper-client.ts`) creates the worker on
-   first use and keeps it, so the model stays loaded between recordings. It
-   sends one request at a time and transfers the audio buffer. A
-   `replaceable` request supersedes waiting replaceable ones, which live
-   captions will use to process only the latest audio.
+2. `WhisperModelController` (`src/transcription/model-controller.ts`) owns the
+   active model-specific `WhisperClient`. The client creates its worker on first
+   use and keeps it, so the model stays loaded between recordings. It sends one
+   request at a time and transfers the audio buffer. A `replaceable` request
+   supersedes waiting replaceable ones, which live captions use to process only
+   the latest audio.
 3. The worker (`whisper.worker.ts`) delegates to `createWhisperEngine`, which
    picks the backend, loads the model once (a failed load can be retried) and
    runs inference with 30 s windows, 5 s stride and timestamps. Results use
@@ -29,12 +55,12 @@ the Hugging Face Hub.
 
 ## Backend and precision
 
-| Condition                         | Encoder       | Decoder    | Download |
-| --------------------------------- | ------------- | ---------- | -------- |
-| WebGPU adapter with `shader-f16`  | WebGPU, fp16  | WebGPU, q4 | ~165 MB  |
-| WebGPU adapter without it         | WebGPU, fp32  | WebGPU, q4 | ~206 MB  |
-| Intel adapter (any OS)            | WebGPU, fp16¹ | WASM, q8   | ~95 MB   |
-| No adapter, or a fallback adapter | WASM, q8      | WASM, q8   | ~77 MB   |
+| Condition                         | Encoder       | Decoder    | Base download | Tiny download |
+| --------------------------------- | ------------- | ---------- | ------------- | ------------- |
+| WebGPU adapter with `shader-f16`  | WebGPU, fp16  | WebGPU, q4 | ~169 MB       | ~107 MB       |
+| WebGPU adapter without it         | WebGPU, fp32  | WebGPU, q4 | ~210 MB       | ~123 MB       |
+| Intel adapter (any OS)            | WebGPU, fp16¹ | WASM, q8   | ~98 MB        | ~51 MB        |
+| No adapter, or a fallback adapter | WASM, q8      | WASM, q8   | ~80 MB        | ~44 MB        |
 
 ¹ fp32 (~136 MB) without `shader-f16`.
 
@@ -86,6 +112,12 @@ from the cache still worked. macOS, Windows and laptop CPUs are unverified.
 - Model files are cached with the browser Cache API (`transformers-cache`),
   per origin: the dev server and the packaged `app://catch` app have separate
   caches.
+- Cache checks use the exact task/model/device/dtype tuple. Cached models load
+  with no network access; an uncached offline check or load shows an actionable
+  connection error and keeps the previous selection.
+- Aggregate `progress_total` byte events drive one progress bar. Cached reads
+  also emit progress, so the UI says "preparing" rather than claiming every
+  byte is being downloaded.
 - Transformers.js would load the ONNX runtime
   (`ort-wasm-simd-threaded.asyncify.{mjs,wasm}`, ~27 MB) from a CDN. The worker
   imports both files as Vite assets and sets `wasmPaths`, so they ship inside
@@ -112,6 +144,31 @@ Per-pass inference (median of 3, warm model) from the earlier benchmark:
 Accuracy on the robotic espeak voice is mediocre for every backend ("time and
 pace" for "time and space"); WASM q8 degraded further at the end of the clip.
 This is a speed check, not a quality verdict: re-check with natural speech.
+
+### Model-switch check
+
+October 26, 2026, macOS 26.6.2, Apple M5. Input: a 4.64 s synthetic
+macOS-voice fixture (15 reference words; no real recording or student data).
+The repeatable command-line check used Transformers.js 4.3.1 with q8 on its
+Node CPU backend; these timings compare the models but do not represent the
+Electron WebGPU/WASM policy above.
+
+| Model | First load | Cached load | Inference | Word errors |
+| ----- | ---------- | ----------- | --------- | ----------- |
+| Base  | 14.19 s    | 307 ms      | 462 ms    | 0 / 15      |
+| Tiny  | 7.42 s     | 209 ms      | 310 ms    | 0 / 15      |
+
+With remote models disabled and `local_files_only` enabled, both cached models
+produced the same 0/15 result (Base: 308 ms load + 462 ms inference; Tiny:
+211 ms + 319 ms). In the Electron app, an idle Base → Tiny → Base switch was
+also exercised: the uncached Base path displayed a 209 MB confirmation and
+byte progress, both models initialized, the selection persisted after each
+switch, and Base was restored as the active setting. No microphone or saved
+recording was used for this check.
+
+This single clear synthetic sentence does not establish natural-speech
+accuracy. Tiny's quality trade-off still needs classroom-like speech, accents,
+noise and longer samples on macOS, Windows and Linux.
 
 The packaged app contains no `node_modules` (`onnxruntime-node` from the
 Transformers.js dependency tree is not bundled); the asar holds the worker and

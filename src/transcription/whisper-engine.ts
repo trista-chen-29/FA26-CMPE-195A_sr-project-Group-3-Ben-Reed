@@ -11,9 +11,9 @@ import {
   type Backend,
   type LoadInfo,
   type LoadProgress,
+  type ModelInspection,
 } from './protocol';
-
-export const WHISPER_MODEL = 'onnx-community/whisper-base.en';
+import type { TranscriptionModelId } from './model-catalog';
 
 // Half the logical CPUs, up to 4. Limited to 4 cores of a desktop CPU, 4 threads
 // were 2.6x faster than one and 8 were no faster. WASM threads need
@@ -47,10 +47,16 @@ export type Device = Backend | Record<string, Backend>;
 
 export type EngineDeps = {
   createPipeline(
+    model: TranscriptionModelId,
     device: Device,
     dtype: DType,
     onProgress: (progress: LoadProgress) => void,
   ): Promise<Asr>;
+  inspectPipeline(
+    model: TranscriptionModelId,
+    device: Device,
+    dtype: DType,
+  ): Promise<ModelInspection>;
   requestAdapter(): Promise<{
     isFallbackAdapter: boolean;
     features: ReadonlySet<string>;
@@ -68,6 +74,12 @@ const wasmDecoderVendors = new Set(['intel']);
 type GpuPlan = {
   encoder: 'fp16' | 'fp32';
   decoder: Backend;
+};
+
+type RuntimePlan = {
+  device: Device;
+  dtype: DType;
+  info: LoadInfo;
 };
 
 // Whisper's encoder is very sensitive to quantization; q8 on WebGPU can return
@@ -112,28 +124,59 @@ function toSegments(
     .filter((segment) => segment.text);
 }
 
-export function createWhisperEngine(deps: EngineDeps) {
+export function createWhisperEngine(
+  model: TranscriptionModelId,
+  deps: EngineDeps,
+) {
   let asr: Asr | undefined;
   let info: LoadInfo | undefined;
   let loading: Promise<LoadInfo> | undefined;
+  let preferredPlan: Promise<RuntimePlan> | undefined;
+
+  const resolvePreferredPlan = () =>
+    (preferredPlan ??= (async () => {
+      const plan = await webGpuPlan(deps);
+      if (!plan)
+        return {
+          device: 'wasm',
+          dtype: 'q8',
+          info: { backend: 'wasm', encoder: 'q8', decoder: 'wasm' },
+        };
+      const { encoder, decoder } = plan;
+      return {
+        device:
+          decoder === 'webgpu'
+            ? 'webgpu'
+            : { encoder_model: 'webgpu', decoder_model_merged: 'wasm' },
+        dtype: {
+          encoder_model: encoder,
+          decoder_model_merged: decoder === 'webgpu' ? 'q4' : 'q8',
+        },
+        info: { backend: 'webgpu', encoder, decoder },
+      };
+    })());
+
+  const inspect = async () => {
+    const plan = await resolvePreferredPlan();
+    try {
+      return await deps.inspectPipeline(model, plan.device, plan.dtype);
+    } catch {
+      throw new TranscriptionError('cache-check-failed');
+    }
+  };
 
   const load = (onProgress: (progress: LoadProgress) => void) => {
     loading ??= (async () => {
-      const plan = await webGpuPlan(deps);
-      if (plan) {
-        const { encoder, decoder } = plan;
+      const plan = await resolvePreferredPlan();
+      if (plan.info.backend === 'webgpu') {
         try {
           asr = await deps.createPipeline(
-            decoder === 'webgpu'
-              ? 'webgpu'
-              : { encoder_model: 'webgpu', decoder_model_merged: 'wasm' },
-            {
-              encoder_model: encoder,
-              decoder_model_merged: decoder === 'webgpu' ? 'q4' : 'q8',
-            },
+            model,
+            plan.device,
+            plan.dtype,
             onProgress,
           );
-          return (info = { backend: 'webgpu', encoder, decoder });
+          return (info = plan.info);
         } catch (error) {
           if (isNetworkError(error))
             throw new TranscriptionError('download-failed');
@@ -141,7 +184,7 @@ export function createWhisperEngine(deps: EngineDeps) {
         }
       }
       try {
-        asr = await deps.createPipeline('wasm', 'q8', onProgress);
+        asr = await deps.createPipeline(model, 'wasm', 'q8', onProgress);
         return (info = { backend: 'wasm', encoder: 'q8', decoder: 'wasm' });
       } catch (error) {
         throw new TranscriptionError(
@@ -179,10 +222,18 @@ export function createWhisperEngine(deps: EngineDeps) {
     );
     return {
       segments: toSegments(output, durationMs),
-      model: WHISPER_MODEL,
+      model,
       backend: info.backend,
     };
   };
 
-  return { load, transcribe };
+  const dispose = async () => {
+    const pipeline = asr;
+    asr = undefined;
+    info = undefined;
+    loading = undefined;
+    if (pipeline) await pipeline.dispose();
+  };
+
+  return { inspect, load, transcribe, dispose };
 }

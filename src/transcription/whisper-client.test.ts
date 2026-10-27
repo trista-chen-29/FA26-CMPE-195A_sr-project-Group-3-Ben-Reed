@@ -1,7 +1,11 @@
 import { expect, it, vi } from 'vitest';
 import type { TranscriptionResult } from '../shared/contracts';
+import type { TranscriptionModelId } from './model-catalog';
 import type { FromWorker, ToWorker } from './protocol';
 import { WhisperClient } from './whisper-client';
+
+const base = 'onnx-community/whisper-base.en' as const;
+const tiny = 'onnx-community/whisper-tiny.en' as const;
 
 class FakeWorker {
   static all: FakeWorker[] = [];
@@ -25,9 +29,9 @@ class FakeWorker {
   }
 }
 
-function setup() {
+function setup(model: TranscriptionModelId = base) {
   FakeWorker.all = [];
-  const client = new WhisperClient(() => new FakeWorker() as never);
+  const client = new WhisperClient(model, () => new FakeWorker() as never);
   const worker = () => FakeWorker.all.at(-1)!;
   return { client, worker };
 }
@@ -43,7 +47,7 @@ it('creates the worker lazily and shares one load', async () => {
   expect(FakeWorker.all).toHaveLength(0);
   const first = client.load();
   const second = client.load();
-  expect(worker().sent).toEqual([{ type: 'load' }]);
+  expect(worker().sent).toEqual([{ type: 'load', model: base }]);
   worker().reply({
     type: 'loaded',
     backend: 'webgpu',
@@ -68,7 +72,10 @@ it('retries loading after a failure', async () => {
   worker().reply({ type: 'load-failed', code: 'download-failed' });
   await expect(failed).rejects.toMatchObject({ code: 'download-failed' });
   const retried = client.load();
-  expect(worker().sent).toEqual([{ type: 'load' }, { type: 'load' }]);
+  expect(worker().sent).toEqual([
+    { type: 'load', model: base },
+    { type: 'load', model: base },
+  ]);
   worker().reply({
     type: 'loaded',
     backend: 'wasm',
@@ -130,6 +137,48 @@ it('ignores responses for requests that are not running', async () => {
   expect(await pending).toEqual(result('fresh'));
 });
 
+it('inspects the exact selected model without loading it', async () => {
+  const { client, worker } = setup(tiny);
+  const inspection = client.inspect();
+  expect(worker().sent).toEqual([{ type: 'inspect', id: 1, model: tiny }]);
+  worker().reply({
+    type: 'inspected',
+    id: 1,
+    cached: false,
+    downloadBytes: 41_000_000,
+  });
+  await expect(inspection).resolves.toEqual({
+    cached: false,
+    downloadBytes: 41_000_000,
+  });
+});
+
+it('waits for pipeline cleanup before terminating the worker', async () => {
+  const { client, worker } = setup();
+  const loaded = client.load();
+  worker().reply({
+    type: 'loaded',
+    backend: 'wasm',
+    encoder: 'q8',
+    decoder: 'wasm',
+  });
+  await loaded;
+  const active = worker();
+  const disposed = client.dispose();
+  expect(active.sent.at(-1)).toEqual({ type: 'dispose' });
+  expect(active.terminate).not.toHaveBeenCalled();
+  active.reply({ type: 'disposed' });
+  await disposed;
+  expect(active.terminate).toHaveBeenCalledOnce();
+  await expect(client.load()).rejects.toMatchObject({ code: 'init-failed' });
+});
+
+it('refuses disposal while transcription is running', async () => {
+  const { client } = setup();
+  void client.transcribe(new Float32Array(1));
+  await expect(client.dispose()).rejects.toMatchObject({ code: 'model-busy' });
+});
+
 it('rejects everything and starts a fresh worker after a crash', async () => {
   const { client, worker } = setup();
   const load = client.load();
@@ -144,6 +193,7 @@ it('rejects everything and starts a fresh worker after a crash', async () => {
 
   const retried = client.transcribe(new Float32Array(1));
   expect(worker()).not.toBe(crashed);
+  crashed.reply({ type: 'result', id: 3, result: result('stale') });
   worker().reply({ type: 'result', id: 3, result: result('again') });
   expect(await retried).toEqual(result('again'));
 });

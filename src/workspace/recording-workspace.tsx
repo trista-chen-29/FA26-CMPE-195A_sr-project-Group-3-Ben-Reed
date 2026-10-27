@@ -53,7 +53,10 @@ import {
 } from '../transcription/protocol';
 import { filterSegments } from '../transcription/hallucination';
 import { LiveCaptioner, type LiveState } from '../transcription/live';
-import { getWhisperClient } from '../transcription/whisper-client';
+import {
+  activateWhisperModel,
+  type WhisperModelClient,
+} from '../transcription/model-controller';
 import { splitSentences, type Candidate } from '../tasks/extract';
 import {
   dismissed,
@@ -72,7 +75,11 @@ import { ConsentDialog } from './consent-dialog';
 import { PermissionDialog } from './permission-dialog';
 import { getWorkspaceApi, unwrap } from './preview-api';
 
-type Props = { api?: CatchApi; preview?: boolean };
+type Props = {
+  api?: CatchApi;
+  preview?: boolean;
+  onModelSwitchAvailabilityChange?: (available: boolean) => void;
+};
 type Capture = {
   startedAt: number;
   microphone: MicrophoneCapture;
@@ -108,7 +115,11 @@ const recordingDate = (recording: RecordingSummary) =>
     timeZone: recording.timeZone,
   });
 
-export function RecordingWorkspace({ api, preview }: Props) {
+export function RecordingWorkspace({
+  api,
+  preview,
+  onModelSwitchAvailabilityChange,
+}: Props) {
   const isPreview = preview ?? !window.api;
   const titleId = useId();
   const [client, setClient] = useState<CatchApi | null>(null);
@@ -130,10 +141,13 @@ export function RecordingWorkspace({ api, preview }: Props) {
     recordingId: string;
     download: LoadProgress | null;
   } | null>(null);
+  const transcriptionActive = useRef(false);
   const [backends, setBackends] = useState<Record<string, Backend>>({});
   const [live, setLive] = useState(defaultPreferences.liveTranscript);
   const liveId = useId();
   const captionerRef = useRef<LiveCaptioner | null>(null);
+  const activeWhisper = useRef<WhisperModelClient | null>(null);
+  const modelSwitchAvailability = useRef(onModelSwitchAvailabilityChange);
   // Captions for the current capture (recordingId null), then for the
   // recording it became until the full pass replaces them.
   const [captions, setCaptions] = useState<Captions | null>(null);
@@ -243,6 +257,10 @@ export function RecordingWorkspace({ api, preview }: Props) {
             : `Live · ~${(shownCaptions.state.lagMs / 1000).toFixed(1)} s behind`;
 
   useEffect(() => {
+    modelSwitchAvailability.current = onModelSwitchAvailabilityChange;
+  }, [onModelSwitchAvailabilityChange]);
+
+  useEffect(() => {
     let alive = true;
     mounted.current = true;
     const load = async () => {
@@ -251,6 +269,11 @@ export function RecordingWorkspace({ api, preview }: Props) {
         nextApi.getPreferences(),
         nextApi.listRecordings(),
       ]);
+      if (!alive) return;
+      const preferredModel = preferences.ok
+        ? preferences.value.transcriptionModel
+        : defaultPreferences.transcriptionModel;
+      activeWhisper.current = await activateWhisperModel(preferredModel);
       if (!alive) return;
       setClient(nextApi);
       setHistory(unwrap(recordings));
@@ -278,6 +301,12 @@ export function RecordingWorkspace({ api, preview }: Props) {
   }, [api, isPreview]);
 
   useEffect(() => {
+    onModelSwitchAvailabilityChange?.(
+      loaded && !busy && mode === 'idle' && !transcribing,
+    );
+  }, [busy, loaded, mode, onModelSwitchAvailabilityChange, transcribing]);
+
+  useEffect(() => {
     if (!capture) return;
     const timer = window.setInterval(
       () => setElapsed(Date.now() - capture.startedAt),
@@ -301,6 +330,7 @@ export function RecordingWorkspace({ api, preview }: Props) {
 
   useEffect(
     () => () => {
+      const wasRecording = Boolean(captureRef.current);
       captureRef.current?.microphone.cancel();
       void captureRef.current?.upload.cancel();
       captureRef.current = null;
@@ -310,6 +340,8 @@ export function RecordingWorkspace({ api, preview }: Props) {
       liveExtractor.current = null;
       for (const url of clipUrls.current) URL.revokeObjectURL(url);
       clipUrls.current = [];
+      if (!wasRecording && !transcriptionActive.current)
+        modelSwitchAvailability.current?.(true);
     },
     [],
   );
@@ -369,12 +401,16 @@ export function RecordingWorkspace({ api, preview }: Props) {
         setPermissionOpen(true);
         return;
       }
+      const whisper = await activateWhisperModel(
+        preferences.transcriptionModel,
+      );
+      activeWhisper.current = whisper;
       // macOS shows its own prompt here; other platforms resolve true.
       const granted = unwrap(await client.requestMicrophoneAccess());
       if (!mounted.current) return;
       if (!granted) throw new MicrophoneError('permission-denied');
       const startedAt = Date.now();
-      const captioner = live ? startCaptions(startedAt) : null;
+      const captioner = live ? startCaptions(whisper, startedAt) : null;
       // Chunks stream to storage as they are recorded. The upload is created
       // once the recorder's format is known; anything earlier waits here.
       let upload: AudioUpload | undefined;
@@ -472,7 +508,8 @@ export function RecordingWorkspace({ api, preview }: Props) {
       };
       setSuggestions(suggestionsRef.current);
       updateLiveSuggestions(null);
-      void transcribe(recording, liveText);
+      const whisper = activeWhisper.current;
+      if (whisper) void transcribe(recording, liveText, whisper);
     });
   deviceLost.current = () =>
     void stop(new MicrophoneError('device-lost').message);
@@ -546,9 +583,8 @@ export function RecordingWorkspace({ api, preview }: Props) {
 
   // Warms the model so captions are not held up by loading, and reports
   // first-run download progress alongside the captions.
-  const startCaptions = (startedAt: number) => {
+  const startCaptions = (whisper: WhisperModelClient, startedAt: number) => {
     const onSegment = startLiveTasks(startedAt);
-    const whisper = getWhisperClient();
     // Numbers and device names only, for tuning against real rooms and GPUs.
     const diagnostics = import.meta.env.DEV && import.meta.env.MODE !== 'test';
     const captioner = new LiveCaptioner(
@@ -695,11 +731,12 @@ export function RecordingWorkspace({ api, preview }: Props) {
   const transcribe = async (
     recording: Recording,
     liveText: Promise<string> = Promise.resolve(''),
+    whisper: WhisperModelClient,
   ) => {
     // Until this pass has saved, an added task waits in `accepted` and is
     // saved with the transcript (see addSuggestion).
     finalizing.current.add(recording.id);
-    const whisper = getWhisperClient();
+    transcriptionActive.current = true;
     setTranscribing({ recordingId: recording.id, download: null });
     const unsubscribe = whisper.onProgress((download) =>
       setTranscribing((current) =>
@@ -778,6 +815,8 @@ export function RecordingWorkspace({ api, preview }: Props) {
     }
     // Synchronous with the last check above, so no Add lands in between.
     finalizing.current.delete(recording.id);
+    transcriptionActive.current = false;
+    if (!mounted.current) modelSwitchAvailability.current?.(true);
     if (!mounted.current) return;
     setTranscribing(null);
     setCaptions((previous) =>
@@ -923,13 +962,19 @@ export function RecordingWorkspace({ api, preview }: Props) {
   const retryTranscription = () =>
     perform(async () => {
       if (!selected || selected.status !== 'failed') return;
+      if (!client) return;
+      const preferences = unwrap(await client.getPreferences());
+      const whisper = await activateWhisperModel(
+        preferences.transcriptionModel,
+      );
+      activeWhisper.current = whisper;
       const { recording } = await save(selected, {
         status: 'processing',
         error: null,
       });
       if (!mounted.current) return;
       replaceRecording(recording);
-      void transcribe(recording);
+      void transcribe(recording, Promise.resolve(''), whisper);
     });
 
   const selectRecording = (id: string) =>

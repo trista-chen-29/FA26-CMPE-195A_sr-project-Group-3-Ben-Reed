@@ -20,6 +20,7 @@ import {
   X,
 } from 'lucide-react';
 
+import { Alert, AlertDescription, AlertTitle } from './components/ui/alert';
 import { Button } from './components/ui/button';
 import {
   Dialog,
@@ -44,6 +45,14 @@ import {
   getTranscriptionModel,
   transcriptionModels,
 } from './transcription/model-catalog';
+import {
+  activateWhisperModel,
+  inspectWhisperModel,
+} from './transcription/model-controller';
+import {
+  TranscriptionError,
+  type LoadProgress,
+} from './transcription/protocol';
 import { getWorkspaceApi } from './workspace/preview-api';
 import { RecordingWorkspace } from './workspace/recording-workspace';
 
@@ -62,6 +71,10 @@ type Task = { id: string; title: string; course: string; done: boolean };
 type Notebook = { sessions: Session[]; tasks: Task[]; name: string };
 type DialogKind = 'session' | 'task' | 'settings' | null;
 type View = 'Recording workspace' | 'My notebook' | 'To-dos';
+type PendingModelDownload = {
+  model: TranscriptionModelId;
+  downloadBytes: number;
+};
 
 const storageKey = 'catch-notebook-v1';
 const courses: Course[] = [
@@ -157,6 +170,8 @@ const colorFor = (course: Exclude<Course, 'All courses'>): Color =>
     : course === 'Design studies'
       ? 'pink'
       : 'lavender';
+const formatMegabytes = (bytes: number) =>
+  `${Math.max(1, Math.ceil(bytes / 1_000_000))} MB`;
 
 export default function App() {
   const transcriptionModelLabelId = useId();
@@ -178,6 +193,11 @@ export default function App() {
     useState<TranscriptionModelId>(defaultTranscriptionModelId);
   const [settingsLoading, setSettingsLoading] = useState(false);
   const [settingsSaving, setSettingsSaving] = useState(false);
+  const [modelSwitchAvailable, setModelSwitchAvailable] = useState(false);
+  const [pendingModelDownload, setPendingModelDownload] =
+    useState<PendingModelDownload | null>(null);
+  const [modelSwitchProgress, setModelSwitchProgress] =
+    useState<LoadProgress | null>(null);
   const active = notebook.sessions.find((session) => session.id === activeId);
   const selectedTranscriptionModel = getTranscriptionModel(
     transcriptionModelDraft,
@@ -224,6 +244,8 @@ export default function App() {
     setTitle(kind === 'settings' ? notebook.name : '');
     if (kind === 'settings') {
       setTranscriptionModelDraft(transcriptionModel);
+      setPendingModelDownload(null);
+      setModelSwitchProgress(null);
       setSettingsLoading(true);
       void getWorkspaceApi()
         .getPreferences()
@@ -264,25 +286,67 @@ export default function App() {
     event.preventDefault();
     if (!title.trim()) return;
     if (dialog === 'settings') {
-      setNotebook((previous) => ({ ...previous, name: title.trim() }));
       if (transcriptionModelDraft !== transcriptionModel) {
+        if (!modelSwitchAvailable) {
+          setMessage(
+            'Wait for recording or transcription to finish before switching models.',
+          );
+          return;
+        }
+        if (pendingModelDownload?.model !== transcriptionModelDraft) {
+          setSettingsSaving(true);
+          try {
+            const inspection = await inspectWhisperModel(
+              transcriptionModelDraft,
+            );
+            if (!inspection.cached) {
+              setPendingModelDownload({
+                model: transcriptionModelDraft,
+                downloadBytes: inspection.downloadBytes,
+              });
+              return;
+            }
+          } catch (caught) {
+            setMessage(
+              caught instanceof TranscriptionError
+                ? caught.message
+                : 'The speech model could not be checked. Please retry.',
+            );
+            return;
+          } finally {
+            setSettingsSaving(false);
+          }
+        }
         setSettingsSaving(true);
+        setModelSwitchProgress(null);
+        const previousModel = transcriptionModel;
         try {
+          await activateWhisperModel(transcriptionModelDraft, {
+            load: true,
+            onProgress: setModelSwitchProgress,
+          });
           const result = await getWorkspaceApi().setPreferences({
             transcriptionModel: transcriptionModelDraft,
           });
           if (!result.ok) {
+            await activateWhisperModel(previousModel);
             setMessage(result.error.message);
             return;
           }
           setTranscriptionModel(result.value.transcriptionModel);
-        } catch {
-          setMessage('Transcription model could not be saved. Please retry.');
+        } catch (caught) {
+          setMessage(
+            caught instanceof TranscriptionError
+              ? caught.message
+              : 'Transcription model could not be switched. Please retry.',
+          );
           return;
         } finally {
           setSettingsSaving(false);
+          setModelSwitchProgress(null);
         }
       }
+      setNotebook((previous) => ({ ...previous, name: title.trim() }));
     }
     if (dialog === 'task')
       setNotebook((previous) => ({
@@ -526,7 +590,9 @@ export default function App() {
             )}
           </div>
           {view === 'Recording workspace' ? (
-            <RecordingWorkspace />
+            <RecordingWorkspace
+              onModelSwitchAvailabilityChange={setModelSwitchAvailable}
+            />
           ) : active ? (
             <Editor
               session={active}
@@ -708,11 +774,11 @@ export default function App() {
       </main>
       <Dialog
         open={Boolean(dialog)}
-        onOpenChange={(open) => !open && setDialog(null)}
+        onOpenChange={(open) => !open && !settingsSaving && setDialog(null)}
       >
         <DialogContent
           className="max-w-md border-border bg-popover p-7"
-          showCloseButton
+          showCloseButton={!settingsSaving}
         >
           <DialogHeader>
             <Flower2 className="size-8 text-sage" />
@@ -761,11 +827,17 @@ export default function App() {
                   Transcription model
                 </label>
                 <Select
-                  disabled={settingsLoading}
+                  disabled={
+                    settingsLoading || settingsSaving || !modelSwitchAvailable
+                  }
                   value={transcriptionModelDraft}
                   onValueChange={(value) => {
                     const parsed = TranscriptionModelId.safeParse(value);
-                    if (parsed.success) setTranscriptionModelDraft(parsed.data);
+                    if (parsed.success) {
+                      setTranscriptionModelDraft(parsed.data);
+                      setPendingModelDownload(null);
+                      setModelSwitchProgress(null);
+                    }
                   }}
                 >
                   <SelectTrigger
@@ -790,10 +862,64 @@ export default function App() {
                   <p className="text-xs leading-5 text-muted-foreground">
                     {selectedTranscriptionModel.summary}
                   </p>
+                  <p className="mt-1 text-xs leading-5 text-muted-foreground">
+                    {selectedTranscriptionModel.downloadSummary}
+                  </p>
                   <code className="mt-1 block break-all text-[11px] text-muted-foreground">
                     {selectedTranscriptionModel.id}
                   </code>
+                  <p className="mt-2 text-xs font-medium text-foreground">
+                    {transcriptionModelDraft === transcriptionModel
+                      ? 'Active model'
+                      : 'Applies after you save'}
+                  </p>
                 </div>
+                {!modelSwitchAvailable && (
+                  <p className="text-xs text-muted-foreground">
+                    Model switching is unavailable while Catch is recording or
+                    transcribing.
+                  </p>
+                )}
+                {pendingModelDownload?.model === transcriptionModelDraft && (
+                  <Alert>
+                    <ArrowDownToLine />
+                    <AlertTitle>One-time model download</AlertTitle>
+                    <AlertDescription>
+                      <p>
+                        Catch will download{' '}
+                        {pendingModelDownload.downloadBytes > 0
+                          ? `about ${formatMegabytes(
+                              pendingModelDownload.downloadBytes,
+                            )}`
+                          : 'the model files described above'}
+                        . They stay cached on this device for offline use. Audio
+                        and transcripts are never uploaded.
+                      </p>
+                    </AlertDescription>
+                  </Alert>
+                )}
+                {settingsSaving && modelSwitchProgress && (
+                  <div className="grid gap-1.5 text-xs text-muted-foreground">
+                    <div className="flex justify-between gap-3">
+                      <span>Preparing selected model</span>
+                      <span>
+                        {modelSwitchProgress.total > 0
+                          ? `${Math.floor(
+                              (modelSwitchProgress.loaded /
+                                modelSwitchProgress.total) *
+                                100,
+                            )}%`
+                          : 'Starting…'}
+                      </span>
+                    </div>
+                    <progress
+                      aria-label="Transcription model loading"
+                      className="h-1.5 w-full accent-primary"
+                      max={modelSwitchProgress.total || 1}
+                      value={modelSwitchProgress.loaded}
+                    />
+                  </div>
+                )}
               </div>
             )}
             {dialog !== 'settings' && (
@@ -820,13 +946,24 @@ export default function App() {
             )}
             <Button
               className="mt-2 h-10"
-              disabled={!title.trim() || settingsLoading || settingsSaving}
+              disabled={
+                !title.trim() ||
+                settingsLoading ||
+                settingsSaving ||
+                (dialog === 'settings' &&
+                  transcriptionModelDraft !== transcriptionModel &&
+                  !modelSwitchAvailable)
+              }
               type="submit"
             >
               {dialog === 'settings'
                 ? settingsSaving
-                  ? 'Saving changes…'
-                  : 'Save changes'
+                  ? modelSwitchProgress
+                    ? 'Switching model…'
+                    : 'Checking model…'
+                  : pendingModelDownload?.model === transcriptionModelDraft
+                    ? 'Download and switch'
+                    : 'Save changes'
                 : dialog === 'task'
                   ? 'Add to-do'
                   : 'Create session'}

@@ -9,6 +9,8 @@ import {
 
 const second = new Float32Array(16_000).fill(0.1);
 const noProgress = () => {};
+const base = 'onnx-community/whisper-base.en' as const;
+const tiny = 'onnx-community/whisper-tiny.en' as const;
 
 function fakeAsr(output = { text: ' Hello there.', chunks: undefined }) {
   return Object.assign(
@@ -20,6 +22,10 @@ function fakeAsr(output = { text: ' Hello there.', chunks: undefined }) {
 function deps(overrides: Partial<EngineDeps> = {}) {
   return {
     createPipeline: vi.fn(async () => fakeAsr()),
+    inspectPipeline: vi.fn(async () => ({
+      cached: false,
+      downloadBytes: 42_000_000,
+    })),
     requestAdapter: vi.fn(async () => ({
       isFallbackAdapter: false,
       features: new Set(['shader-f16']),
@@ -31,12 +37,13 @@ function deps(overrides: Partial<EngineDeps> = {}) {
 
 it('uses WebGPU with an fp16 encoder when the adapter supports shader-f16', async () => {
   const d = deps();
-  expect(await createWhisperEngine(d).load(noProgress)).toEqual({
+  expect(await createWhisperEngine(base, d).load(noProgress)).toEqual({
     backend: 'webgpu',
     encoder: 'fp16',
     decoder: 'webgpu',
   });
   expect(d.createPipeline).toHaveBeenCalledWith(
+    base,
     'webgpu',
     { encoder_model: 'fp16', decoder_model_merged: 'q4' },
     noProgress,
@@ -51,7 +58,7 @@ it('keeps the encoder at fp32 without shader-f16', async () => {
       vendor: 'amd',
     }),
   });
-  expect(await createWhisperEngine(d).load(noProgress)).toEqual({
+  expect(await createWhisperEngine(base, d).load(noProgress)).toEqual({
     backend: 'webgpu',
     encoder: 'fp32',
     decoder: 'webgpu',
@@ -76,13 +83,13 @@ it.each([
   ],
 ])('uses WASM with %s', async (_label, requestAdapter) => {
   const d = deps({ requestAdapter });
-  expect(await createWhisperEngine(d).load(noProgress)).toEqual({
+  expect(await createWhisperEngine(base, d).load(noProgress)).toEqual({
     backend: 'wasm',
     encoder: 'q8',
     decoder: 'wasm',
   });
   expect(d.createPipeline).toHaveBeenCalledOnce();
-  expect(d.createPipeline).toHaveBeenCalledWith('wasm', 'q8', noProgress);
+  expect(d.createPipeline).toHaveBeenCalledWith(base, 'wasm', 'q8', noProgress);
 });
 
 it('runs the decoder on WASM on Intel GPUs, keeping the encoder on WebGPU', async () => {
@@ -94,12 +101,13 @@ it('runs the decoder on WASM on Intel GPUs, keeping the encoder on WebGPU', asyn
       vendor: 'intel',
     }),
   });
-  expect(await createWhisperEngine(d).load(noProgress)).toEqual({
+  expect(await createWhisperEngine(base, d).load(noProgress)).toEqual({
     backend: 'webgpu',
     encoder: 'fp16',
     decoder: 'wasm',
   });
   expect(d.createPipeline).toHaveBeenCalledWith(
+    base,
     { encoder_model: 'webgpu', decoder_model_merged: 'wasm' },
     { encoder_model: 'fp16', decoder_model_merged: 'q8' },
     noProgress,
@@ -117,12 +125,17 @@ it('falls back to WASM when the Intel split cannot start', async () => {
   vi.mocked(d.createPipeline).mockRejectedValueOnce(
     new Error('Unsupported shader'),
   );
-  expect(await createWhisperEngine(d).load(noProgress)).toEqual({
+  expect(await createWhisperEngine(base, d).load(noProgress)).toEqual({
     backend: 'wasm',
     encoder: 'q8',
     decoder: 'wasm',
   });
-  expect(d.createPipeline).toHaveBeenLastCalledWith('wasm', 'q8', noProgress);
+  expect(d.createPipeline).toHaveBeenLastCalledWith(
+    base,
+    'wasm',
+    'q8',
+    noProgress,
+  );
 });
 
 it('falls back to WASM when the WebGPU session cannot be created', async () => {
@@ -130,7 +143,9 @@ it('falls back to WASM when the WebGPU session cannot be created', async () => {
   vi.mocked(d.createPipeline).mockRejectedValueOnce(
     new Error('Unsupported shader'),
   );
-  expect((await createWhisperEngine(d).load(noProgress)).backend).toBe('wasm');
+  expect((await createWhisperEngine(base, d).load(noProgress)).backend).toBe(
+    'wasm',
+  );
 });
 
 it('reports a failed download and retries cleanly afterwards', async () => {
@@ -138,7 +153,7 @@ it('reports a failed download and retries cleanly afterwards', async () => {
   vi.mocked(d.createPipeline).mockRejectedValueOnce(
     new TypeError('Failed to fetch'),
   );
-  const engine = createWhisperEngine(d);
+  const engine = createWhisperEngine(base, d);
   await expect(engine.load(noProgress)).rejects.toMatchObject({
     code: 'download-failed',
   });
@@ -151,14 +166,14 @@ it('reports an init failure when no backend starts', async () => {
   vi.mocked(d.createPipeline).mockRejectedValueOnce(
     new Error('wasm compile error'),
   );
-  await expect(createWhisperEngine(d).load(noProgress)).rejects.toMatchObject({
-    code: 'init-failed',
-  });
+  await expect(
+    createWhisperEngine(base, d).load(noProgress),
+  ).rejects.toMatchObject({ code: 'init-failed' });
 });
 
 it('shares one load between concurrent callers', async () => {
   const d = deps();
-  const engine = createWhisperEngine(d);
+  const engine = createWhisperEngine(base, d);
   await Promise.all([engine.load(noProgress), engine.load(noProgress)]);
   expect(d.createPipeline).toHaveBeenCalledOnce();
 });
@@ -173,7 +188,10 @@ it('returns timestamped segments from chunked inference', async () => {
     ],
   } as never);
   const d = deps({ createPipeline: vi.fn(async () => asr) });
-  const result = await createWhisperEngine(d).transcribe(second, noProgress);
+  const result = await createWhisperEngine(base, d).transcribe(
+    second,
+    noProgress,
+  );
   expect(asr).toHaveBeenCalledWith(second, {
     return_timestamps: true,
     chunk_length_s: 30,
@@ -190,7 +208,7 @@ it('returns timestamped segments from chunked inference', async () => {
 });
 
 it('falls back to whole-text output without chunks', async () => {
-  const result = await createWhisperEngine(deps()).transcribe(
+  const result = await createWhisperEngine(base, deps()).transcribe(
     second,
     noProgress,
   );
@@ -201,7 +219,7 @@ it('falls back to whole-text output without chunks', async () => {
 
 it('rejects empty or corrupt audio before inference', async () => {
   const d = deps();
-  const engine = createWhisperEngine(d);
+  const engine = createWhisperEngine(base, d);
   for (const samples of [new Float32Array(), new Float32Array([0, Number.NaN])])
     await expect(engine.transcribe(samples, noProgress)).rejects.toMatchObject({
       code: 'invalid-audio',
@@ -213,6 +231,7 @@ it('maps inference errors without leaking their message', async () => {
   const asr = fakeAsr();
   asr.mockRejectedValueOnce(new Error('secret transcript fragment'));
   const engine = createWhisperEngine(
+    base,
     deps({ createPipeline: vi.fn(async () => asr) }),
   );
   const error = await engine
@@ -239,3 +258,36 @@ it.each([
     expect(wasmThreads(cpus, isolated)).toBe(threads);
   },
 );
+it('inspects the exact selected model and runtime plan', async () => {
+  const d = deps();
+  await expect(createWhisperEngine(tiny, d).inspect()).resolves.toEqual({
+    cached: false,
+    downloadBytes: 42_000_000,
+  });
+  expect(d.inspectPipeline).toHaveBeenCalledWith(tiny, 'webgpu', {
+    encoder_model: 'fp16',
+    decoder_model_merged: 'q4',
+  });
+});
+
+it('maps cache inspection failures to an actionable error', async () => {
+  const d = deps({
+    inspectPipeline: vi.fn(async () => {
+      throw new TypeError('Failed to fetch');
+    }),
+  });
+  await expect(createWhisperEngine(tiny, d).inspect()).rejects.toMatchObject({
+    code: 'cache-check-failed',
+  });
+});
+
+it('returns the selected model and releases the loaded pipeline', async () => {
+  const asr = fakeAsr();
+  const engine = createWhisperEngine(
+    tiny,
+    deps({ createPipeline: vi.fn(async () => asr) }),
+  );
+  expect((await engine.transcribe(second, noProgress)).model).toBe(tiny);
+  await engine.dispose();
+  expect(asr.dispose).toHaveBeenCalledOnce();
+});

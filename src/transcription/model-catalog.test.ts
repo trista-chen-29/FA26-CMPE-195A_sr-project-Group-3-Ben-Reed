@@ -32,5 +32,10 @@ describe('transcription model catalog', () => {
     expect(new Set(transcriptionModels.map(({ id }) => id)).size).toBe(
       transcriptionModels.length,
     );
+    expect(
+      transcriptionModels.every((model) =>
+        model.downloadSummary.includes('MB'),
+      ),
+    ).toBe(true);
   });
 });
