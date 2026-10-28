@@ -1094,7 +1094,14 @@ describe('live captions', () => {
     Float32Array.from({ length: 1600 }, () => wordAt(clock++));
   const speak = (ms: number) =>
     act(() => {
-      for (let t = 0; t < ms; t += 100) lastCapture.options.onPcm?.(speech());
+      for (let t = 0; t < ms; t += 100) {
+        const startMs = clock / 16;
+        lastCapture.options.onPcm?.(speech(), {
+          seq: startMs / 100,
+          startMs,
+          endMs: clock / 16,
+        });
+      }
     });
 
   async function renderReady() {
@@ -1141,6 +1148,7 @@ describe('live captions', () => {
     await screen.findByText('Good morning');
     expect(whisper.transcribe).toHaveBeenCalledWith(expect.any(Float32Array), {
       replaceable: true,
+      signal: expect.any(AbortSignal),
     });
     expect(screen.getByText(/^Live · ~\d+\.\d s behind$/)).toBeTruthy();
 
@@ -1412,10 +1420,17 @@ describe('task suggestions', () => {
           clock++;
           return sample;
         });
-      for (let t = 0; t < 5200; t += 100)
-        lastCapture.options.onPcm?.(block(true));
-      for (let t = 0; t < 800; t += 100)
-        lastCapture.options.onPcm?.(block(false));
+      const emit = (speech: boolean) => {
+        const startMs = clock / 16;
+        const samples = block(speech);
+        lastCapture.options.onPcm?.(samples, {
+          seq: startMs / 100,
+          startMs,
+          endMs: clock / 16,
+        });
+      };
+      for (let t = 0; t < 5200; t += 100) emit(true);
+      for (let t = 0; t < 800; t += 100) emit(false);
     });
 
   async function recording(preferences = { liveTranscript: true }) {

@@ -20,7 +20,6 @@ import type {
   TranscriptionResult,
 } from '../shared/contracts';
 import { filterCaption } from './hallucination';
-import { TranscriptionError } from './protocol';
 import type { TranscribeOptions } from './whisper-client';
 
 export type Transcriber = {
@@ -110,7 +109,10 @@ export class LiveCaptioner {
   // Committed segments by seq; undefined while its request is in flight.
   private segments = new Map<number, TranscriptSegment | undefined>();
   private placeholders = new Map<number, string>();
-  private commits: Promise<void>[] = [];
+  private commits = new Set<Promise<void>>();
+  private readonly cancellation = new AbortController();
+  private passCancellation: AbortController | undefined;
+  private finishing: Promise<TranscriptSegment[]> | undefined;
   private stopped = false;
   private cancelled = false;
   private readonly noise: NoiseFloor;
@@ -122,44 +124,59 @@ export class LiveCaptioner {
   ) {
     this.options = { ...defaultLiveOptions, ...options };
     this.noise = new NoiseFloor(this.options);
-    // Room for the forced-cut limit plus a few seconds of blocks.
-    this.window = new Float32Array(
-      Math.ceil(
-        ((this.options.forceCutAtMs + 5000) / 1000) * this.options.sampleRate,
-      ),
-    );
+    this.window = new Float32Array(this.samples(this.options.forceCutAtMs));
   }
 
   push(block: Float32Array) {
     if (this.stopped) return;
-    if (this.length + block.length > this.window.length) {
-      // Only reachable if the segmenter never cuts; keep the newest audio.
-      this.commit(this.length);
+    // A delayed or batched capture callback can hold more than one window.
+    // Consume it in bounded pieces so the hard cut never grows with backlog.
+    let offset = 0;
+    while (offset < block.length) {
+      const count = Math.min(
+        block.length - offset,
+        this.window.length - this.length,
+      );
+      const part = block.subarray(offset, offset + count);
+      this.noise.add(part);
+      this.window.set(part, this.length);
+      this.length += count;
+      offset += count;
+      this.lastBlockAt = this.options.now();
+      const cut = findCut(this.window.subarray(0, this.length), this.options);
+      if (cut !== null) this.commit(cut);
+      else if (this.length === this.window.length) this.commit(this.length);
     }
-    this.noise.add(block);
-    this.window.set(block, this.length);
-    this.length += block.length;
-    this.lastBlockAt = this.options.now();
-    const cut = findCut(this.window.subarray(0, this.length), this.options);
-    if (cut !== null) this.commit(cut);
     this.schedulePass();
   }
 
   // Commits the remaining audio and resolves once every segment is back.
-  async finish(): Promise<TranscriptSegment[]> {
-    if (this.stopped) return this.ordered();
-    this.stopped = true;
-    if (this.length) this.commit(this.length);
-    this.provisional = '';
-    await Promise.all(this.commits);
-    this.emit();
-    return this.ordered();
+  finish(): Promise<TranscriptSegment[]> {
+    if (this.cancelled) return Promise.resolve([]);
+    return (this.finishing ??= (async () => {
+      this.stopped = true;
+      this.passCancellation?.abort();
+      if (this.length) this.commit(this.length);
+      this.provisional = '';
+      await Promise.all(this.commits);
+      this.window = new Float32Array(0);
+      this.emit();
+      return this.ordered();
+    })());
   }
 
   cancel() {
     this.stopped = true;
     this.cancelled = true;
+    this.cancellation.abort();
+    this.passCancellation?.abort();
     this.length = 0;
+    this.window = new Float32Array(0);
+    this.heard = null;
+    this.provisional = '';
+    this.segments.clear();
+    this.placeholders.clear();
+    this.commits.clear();
   }
 
   private ms(sample: number) {
@@ -235,7 +252,7 @@ export class LiveCaptioner {
     this.placeholders.set(seq, fallback);
     this.provisional = '';
     const done = this.whisper
-      .transcribe(audio.slice(start, end))
+      .transcribe(audio.slice(start, end), { signal: this.cancellation.signal })
       .then(
         (result) => {
           const text = joinText(result, speechMs);
@@ -252,6 +269,7 @@ export class LiveCaptioner {
         () => ({ text: '', backend: null, outcome: 'failed' as const }),
       )
       .then(({ text: own, backend, outcome }) => {
+        if (this.cancelled) return;
         // The full pass after Stop replaces fallback text anyway.
         const text = own || fallback;
         report(outcome, text, !own && Boolean(fallback), backend);
@@ -264,7 +282,8 @@ export class LiveCaptioner {
         this.placeholders.delete(seq);
         this.emit();
       });
-    this.commits.push(done);
+    this.commits.add(done);
+    void done.then(() => this.commits.delete(done));
     this.emit();
   }
 
@@ -292,8 +311,12 @@ export class LiveCaptioner {
     const windowStart = this.windowStart;
     const audioEndAt = this.lastBlockAt;
     this.passInFlight = true;
+    this.passCancellation = new AbortController();
     this.whisper
-      .transcribe(window.slice(region.start, region.end), { replaceable: true })
+      .transcribe(window.slice(region.start, region.end), {
+        replaceable: true,
+        signal: this.passCancellation.signal,
+      })
       .then((result) => {
         // A commit since the request moved the window; this text is stale.
         if (this.cancelled || this.stopped || windowStart !== this.windowStart)
@@ -314,8 +337,7 @@ export class LiveCaptioner {
         this.lagMs = Math.round(this.options.now() - audioEndAt + blockMs);
         this.emit();
       })
-      .catch((error: unknown) => {
-        if (!(error instanceof TranscriptionError)) throw error;
+      .catch(() => {
         // Superseded or failed: the next block schedules another pass.
       })
       .finally(() => {

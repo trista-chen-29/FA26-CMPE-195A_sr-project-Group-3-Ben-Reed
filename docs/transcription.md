@@ -228,7 +228,9 @@ recorder card) and change nothing about the recording itself.
 
 1. With captions on, `startMicrophone` runs its `AudioContext` at 16 kHz
    (Chromium resamples the 48 kHz track) and adds `pcm-tap.worklet.js`, an
-   AudioWorklet with no outputs that posts 100 ms mono blocks.
+   AudioWorklet with no outputs that posts 100 ms mono blocks. Blocks carry
+   sequence numbers and sample-based timing. Stop flushes the final partial
+   block before detaching the tap; Cancel discards it immediately.
 2. `LiveCaptioner` (`src/transcription/live.ts`) keeps a window of at most
    ~15 s. Whenever the worker is free and 300 ms of new audio has arrived, it
    re-transcribes the window as a `replaceable` request: the result is the
@@ -253,6 +255,11 @@ recorder card) and change nothing about the recording itself.
    model. The label shows loading progress, then "Live · ~N s behind".
 7. After Stop, the full-clip transcription replaces the live text. If it fails
    or returns nothing, the live text is kept and an alert says so.
+
+Cancellation removes that capture's queued requests. A running inference
+retains its worker slot until it replies, but its cancelled result is ignored;
+the next capture cannot overlap it. See [live audio verification](live-audio.md)
+for queue policy, fixture coverage, and the current OS checks.
 
 Quiet frames (for finding cuts) are below max(0.002, min(2.5 × the
 15th-percentile frame RMS, 0.35 × the median)), so pauses are found in noisy

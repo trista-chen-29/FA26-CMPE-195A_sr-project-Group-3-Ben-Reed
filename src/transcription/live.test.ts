@@ -96,7 +96,7 @@ it('runs one replaceable pass at a time once enough new audio arrives', async ()
   expect(calls).toHaveLength(0);
   push(live, 'speech', 100);
   expect(calls).toHaveLength(1);
-  expect(calls[0].options).toEqual({ replaceable: true });
+  expect(calls[0].options).toMatchObject({ replaceable: true });
   expect(calls[0].samples).toHaveLength(0.4 * rate);
   push(live, 'speech', 1000);
   expect(calls).toHaveLength(1);
@@ -157,7 +157,7 @@ it('commits at a pause, keeping the provisional text until the commit lands', as
   await flush();
   push(live, 'speech', 4600);
   push(live, 'silence', 600);
-  const commit = calls.find((call) => !call.options);
+  const commit = calls.find((call) => !call.options?.replaceable);
   expect(commit).toBeDefined();
   expect(commit!.samples.length).toBeGreaterThan(5 * rate);
   expect(last().provisional).toContain('Today we talk about sorting');
@@ -176,7 +176,7 @@ it('keeps the provisional text when a commit fails or comes back empty', async (
   push(live, 'silence', 600);
   // Finish the pass made stale by the commit so the next one can start.
   calls
-    .filter((call) => call.options)
+    .filter((call) => call.options?.replaceable)
     .at(-1)!
     .resolve('stale');
   await flush();
@@ -186,7 +186,7 @@ it('keeps the provisional text when a commit fails or comes back empty', async (
   expect(last().provisional).toContain('Merge sort');
   push(live, 'speech', 4600);
   push(live, 'silence', 600);
-  const [first, second] = calls.filter((call) => !call.options);
+  const [first, second] = calls.filter((call) => !call.options?.replaceable);
   first.reject(new TranscriptionError('inference-failed'));
   second.resolve('[BLANK_AUDIO]');
   await flush();
@@ -224,7 +224,7 @@ it('commits quiet speech the provisional pass heard, without repeating later wor
   expect(last().provisional).toBe('Big O notation');
 
   push(live, 'speech', 100);
-  const commit = calls.find((call) => !call.options);
+  const commit = calls.find((call) => !call.options?.replaceable);
   expect(commit).toBeDefined();
   // Trimmed to the words plus padding, not the 4.4 s slice.
   expect(commit!.samples.length / rate).toBeCloseTo(0.74, 1);
@@ -250,7 +250,7 @@ it('keeps committed text in order when segments finish out of order', async () =
   push(live, 'silence', 600);
   push(live, 'speech', 5000);
   push(live, 'silence', 600);
-  const commits = calls.filter((call) => !call.options);
+  const commits = calls.filter((call) => !call.options?.replaceable);
   expect(commits).toHaveLength(2);
 
   commits[1].resolve('Second.');
@@ -280,7 +280,7 @@ it('drops a failed segment and keeps the rest', async () => {
   push(live, 'silence', 600);
   push(live, 'speech', 5000);
   push(live, 'silence', 600);
-  const [first, second] = calls.filter((call) => !call.options);
+  const [first, second] = calls.filter((call) => !call.options?.replaceable);
   first.reject(new TranscriptionError('inference-failed'));
   second.resolve('Still here.');
   await flush();
@@ -302,7 +302,7 @@ it('commits the tail on finish and returns timed segments', async () => {
   push(live, 'silence', 600);
   push(live, 'speech', 1000);
   const finished = live.finish();
-  const commits = calls.filter((call) => !call.options);
+  const commits = calls.filter((call) => !call.options?.replaceable);
   expect(commits).toHaveLength(2);
   commits[0].resolve('First part.');
   commits[1].resolve('[BLANK_AUDIO] Tail.');
@@ -343,7 +343,55 @@ it('commits rather than overflowing if the segmenter never cuts', () => {
   });
   const spy = vi.spyOn(whisper, 'transcribe');
   push(live, 'speech', 66_000);
-  expect(spy.mock.calls.some(([, options]) => !options)).toBe(true);
+  expect(spy.mock.calls.some(([, options]) => !options?.replaceable)).toBe(
+    true,
+  );
+});
+
+it('shares completion across racing finishes and skips a silent trailing window', async () => {
+  const live = captioner();
+  push(live, 'speech', 1000);
+  const first = live.finish();
+  expect(live.finish()).toBe(first);
+  calls.find((call) => !call.options?.replaceable)!.resolve('Tail.');
+  expect(await first).toEqual([
+    expect.objectContaining({ seq: 0, startMs: 0, endMs: 1000, text: 'Tail.' }),
+  ]);
+
+  const quiet = captioner();
+  push(quiet, 'silence', 800);
+  const count = calls.length;
+  expect(await quiet.finish()).toEqual([]);
+  expect(calls).toHaveLength(count);
+});
+
+it('aborts every live request and discards late commits after cancellation', async () => {
+  const live = captioner();
+  push(live, 'speech', 5000);
+  push(live, 'silence', 600);
+  live.cancel();
+  expect(calls.every((call) => call.options?.signal?.aborted)).toBe(true);
+  for (const call of calls) call.resolve('Cancelled words');
+  await flush();
+  expect(diagnostics).toEqual([]);
+  expect(await live.finish()).toEqual([]);
+});
+
+it('accepts a batched block longer than the forced-cut limit without losing its tail', async () => {
+  const live = captioner();
+  live.push(block('speech', 31_000));
+  const finished = live.finish();
+  const commits = calls.filter((call) => !call.options?.replaceable);
+  expect(commits.length).toBeGreaterThanOrEqual(3);
+  for (const [index, call] of commits.entries()) {
+    expect(call.samples.length).toBeLessThanOrEqual(15 * rate);
+    call.resolve(`Part ${index}.`);
+  }
+  const segments = await finished;
+  expect(segments.map(({ seq }) => seq)).toEqual(commits.map((_, i) => i));
+  expect(segments.at(-1)!.endMs).toBe(31_000);
+  for (let i = 1; i < segments.length; i++)
+    expect(segments[i].startMs).toBeGreaterThanOrEqual(segments[i - 1].endMs);
 });
 
 it('delivers each committed segment once, in spoken order', async () => {
@@ -356,7 +404,7 @@ it('delivers each committed segment once, in spoken order', async () => {
   push(live, 'silence', 600);
   push(live, 'speech', 5000);
   push(live, 'silence', 600);
-  const [first, second] = calls.filter((call) => !call.options);
+  const [first, second] = calls.filter((call) => !call.options?.replaceable);
 
   second.resolve('Second.');
   await flush();

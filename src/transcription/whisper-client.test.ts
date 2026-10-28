@@ -197,3 +197,74 @@ it('rejects everything and starts a fresh worker after a crash', async () => {
   worker().reply({ type: 'result', id: 3, result: result('again') });
   expect(await retried).toEqual(result('again'));
 });
+
+it('cancels a recording backlog without overlapping the running inference', async () => {
+  const { client, worker } = setup();
+  const recording = new AbortController();
+  const running = client.transcribe(new Float32Array(1), {
+    signal: recording.signal,
+  });
+  const waiting = client.transcribe(new Float32Array(1), {
+    signal: recording.signal,
+  });
+  const cancelled = Promise.allSettled([running, waiting]);
+  recording.abort();
+  // Model switching must still wait for the cancelled inference's worker slot.
+  expect(client.isIdle).toBe(false);
+  for (const outcome of await cancelled) {
+    expect(outcome.status).toBe('rejected');
+    if (outcome.status === 'rejected')
+      expect(outcome.reason.code).toBe('superseded');
+  }
+  const next = client.transcribe(new Float32Array(1));
+  expect(worker().transcribeIds()).toEqual([1]);
+  worker().reply({ type: 'result', id: 1, result: result('cancelled') });
+  // Cancelled queued audio (id 2) is never sent to the worker.
+  expect(worker().transcribeIds()).toEqual([1, 3]);
+  worker().reply({ type: 'result', id: 1, result: result('duplicate') });
+  worker().reply({ type: 'result', id: 3, result: result('next recording') });
+  expect(await next).toEqual(result('next recording'));
+  expect(client.isIdle).toBe(true);
+});
+
+it('rejects already-aborted work and detaches cancellation listeners on completion', async () => {
+  const { client, worker } = setup();
+  const aborted = new AbortController();
+  aborted.abort();
+  await expect(
+    client.transcribe(new Float32Array(1), { signal: aborted.signal }),
+  ).rejects.toMatchObject({ code: 'superseded' });
+  expect(FakeWorker.all).toHaveLength(0);
+
+  const controller = new AbortController();
+  const remove = vi.spyOn(controller.signal, 'removeEventListener');
+  const pending = client.transcribe(new Float32Array(1), {
+    signal: controller.signal,
+  });
+  worker().reply({ type: 'result', id: 1, result: result('done') });
+  await pending;
+  expect(remove).toHaveBeenCalledWith('abort', expect.any(Function));
+});
+
+it('ignores progress, load failure, and crashes from a previous worker generation', async () => {
+  const { client, worker } = setup();
+  const first = client.transcribe(new Float32Array(1));
+  const stale = worker();
+  stale.onerror?.({} as ErrorEvent);
+  await expect(first).rejects.toMatchObject({ code: 'init-failed' });
+  const pending = client.load();
+  const progress = vi.fn();
+  client.onProgress(progress);
+  stale.reply({ type: 'progress', loaded: 5, total: 10 });
+  stale.reply({ type: 'load-failed', code: 'download-failed' });
+  stale.onerror?.({} as ErrorEvent);
+  expect(progress).not.toHaveBeenCalled();
+  expect(worker().terminate).not.toHaveBeenCalled();
+  worker().reply({
+    type: 'loaded',
+    backend: 'wasm',
+    encoder: 'q8',
+    decoder: 'wasm',
+  });
+  expect(await pending).toMatchObject({ backend: 'wasm' });
+});

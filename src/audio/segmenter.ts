@@ -173,6 +173,9 @@ export function findCut(
 ): number | null {
   if (samples.length < samplesFor(options.preferCutAfterMs, options))
     return null;
+  // Delayed callers can supply several windows at once. Never search for a
+  // boundary beyond the hard limit of the first segment.
+  samples = samples.subarray(0, samplesFor(options.forceCutAtMs, options));
   const size = frameSize(options);
   const frames = frameRms(samples, options);
   const threshold = quietThreshold(frames, options);

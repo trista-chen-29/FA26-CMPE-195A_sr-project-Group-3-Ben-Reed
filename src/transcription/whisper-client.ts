@@ -31,6 +31,9 @@ export type TranscribeOptions = {
   // Live mode: a newer replaceable request rejects any replaceable request
   // still waiting (with 'superseded'), so only the latest audio is processed.
   replaceable?: boolean;
+  // Remove queued audio when its recording is cancelled. An inference already
+  // running keeps its slot until the worker replies, but its result is ignored.
+  signal?: AbortSignal;
 };
 
 const createWorker = (): WorkerLike =>
@@ -123,24 +126,41 @@ export class WhisperClient {
 
   transcribe(
     samples: Float32Array,
-    { replaceable = false }: TranscribeOptions = {},
+    { replaceable = false, signal }: TranscribeOptions = {},
   ): Promise<TranscriptionResult> {
     if (this.disposed)
       return Promise.reject(new TranscriptionError('init-failed'));
     return new Promise((resolve, reject) => {
+      if (signal?.aborted) {
+        reject(new TranscriptionError('superseded'));
+        return;
+      }
       if (replaceable) {
         const stale = this.waiting.filter((request) => request.replaceable);
         this.waiting = this.waiting.filter((request) => !request.replaceable);
         for (const request of stale)
           request.reject(new TranscriptionError('superseded'));
       }
-      this.waiting.push({
+      const cancel = () => {
+        this.waiting = this.waiting.filter((pending) => pending !== request);
+        request.reject(new TranscriptionError('superseded'));
+      };
+      const cleanup = () => signal?.removeEventListener('abort', cancel);
+      const request: Request = {
         id: this.nextId++,
         samples,
         replaceable,
-        resolve,
-        reject,
-      });
+        resolve: (result) => {
+          cleanup();
+          resolve(result);
+        },
+        reject: (error) => {
+          cleanup();
+          reject(error);
+        },
+      };
+      signal?.addEventListener('abort', cancel, { once: true });
+      this.waiting.push(request);
       this.pump();
     });
   }
