@@ -18,6 +18,24 @@ export class AudioUploadError extends Error {
   }
 }
 
+// Below any of these, Stop discards the capture instead of saving it (#3).
+// The previous implementation started from 800 ms and 1000 bytes. Speech is
+// measured while recording; see speechOptions in ../audio/microphone.ts.
+export const minimumRecording = {
+  durationMs: 800,
+  bytes: 1_000,
+  speechMs: 300,
+};
+
+// Stop found nothing worth keeping, so the capture was discarded. The message
+// is for the user as is.
+export class RecordingRejectedError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'RecordingRejectedError';
+  }
+}
+
 function value<T>(result: Result<T>): T {
   if (!result.ok) throw new AudioUploadError(result.error);
   return result.value;
@@ -27,6 +45,7 @@ export class AudioUpload {
   private readonly begun: Promise<string>;
   private queue: Promise<unknown>;
   private sent = 0;
+  private bytes = 0;
   private failure: AudioUploadError | undefined;
   private settled = false;
 
@@ -45,6 +64,7 @@ export class AudioUpload {
 
   append(chunk: Blob) {
     if (this.settled || this.failure) return;
+    this.bytes += chunk.size;
     this.queue = this.queue
       .then(async () => {
         if (this.failure) return;
@@ -69,22 +89,28 @@ export class AudioUpload {
       .catch((error: unknown) => this.fail(error));
   }
 
-  // Waits for every append, then creates the stored recording.
+  // Waits for every append, then creates the stored recording, or discards
+  // it when it is below minimumRecording.
   async finish(details: {
     durationMs: number;
+    speechMs: number;
     title: string;
   }): Promise<Recording> {
     this.settled = true;
     await this.queue;
     if (this.failure) throw this.failure;
-    const recordingId = await this.begun;
-    if (this.sent === 0) {
+    const rejection =
+      details.durationMs < minimumRecording.durationMs ||
+      this.bytes < minimumRecording.bytes
+        ? 'That recording was too short to keep, so nothing was saved.'
+        : details.speechMs < minimumRecording.speechMs
+          ? 'No speech was heard, so nothing was saved. Check that the right microphone is connected and not muted, then try again.'
+          : null;
+    if (rejection) {
       await this.cancel();
-      throw new AudioUploadError({
-        code: 'INVALID_INPUT',
-        message: 'The recording was too short to save.',
-      });
+      throw new RecordingRejectedError(rejection);
     }
+    const recordingId = await this.begun;
     return value(
       await this.api.finalizeAudio({
         recordingId,

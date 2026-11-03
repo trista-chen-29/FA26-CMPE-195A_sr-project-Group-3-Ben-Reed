@@ -37,6 +37,7 @@ import {
   AudioUpload,
   AudioUploadError,
   readRecordingAudio,
+  RecordingRejectedError,
 } from './audio-upload';
 import {
   defaultPreferences,
@@ -279,7 +280,8 @@ export function RecordingWorkspace({ api, preview }: Props) {
       await operation();
     } catch (caught) {
       setError(
-        caught instanceof MicrophoneError
+        caught instanceof MicrophoneError ||
+          caught instanceof RecordingRejectedError
           ? caught.message
           : caught instanceof AudioUploadError
             ? `The recording could not be saved. ${caught.message}`
@@ -357,21 +359,17 @@ export function RecordingWorkspace({ api, preview }: Props) {
       if (!current || !client) return;
       const captioner = captionerRef.current;
       captionerRef.current = null;
-      await current.microphone.stop();
+      const clip = await current.microphone.stop();
       captureRef.current = null;
-      // The tail of the live captions, used only if the full pass fails.
-      const liveText = captioner
-        ? captioner
-            .finish()
-            .then((segments) => segments.map(({ text }) => text).join(' '))
-        : Promise.resolve('');
       let recording: Recording;
       try {
         recording = await current.upload.finish({
-          durationMs: Math.max(0, Date.now() - current.startedAt),
+          durationMs: clip.durationMs,
+          speechMs: clip.speechMs,
           title: title.trim(),
         });
       } catch (caught) {
+        captioner?.cancel();
         if (mounted.current) {
           setCapture(null);
           setLevel(0);
@@ -379,6 +377,12 @@ export function RecordingWorkspace({ api, preview }: Props) {
         }
         throw caught;
       }
+      // The tail of the live captions, used only if the full pass fails.
+      const liveText = captioner
+        ? captioner
+            .finish()
+            .then((segments) => segments.map(({ text }) => text).join(' '))
+        : Promise.resolve('');
       if (!mounted.current) return;
       setHistory((previous) => [recording, ...previous]);
       setCapture(null);
