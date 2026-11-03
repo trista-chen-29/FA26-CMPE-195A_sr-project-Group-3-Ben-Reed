@@ -1073,19 +1073,77 @@ describe('saving recordings', () => {
     expect(unwrap(await api.listRecordings())).toHaveLength(1);
   });
 
-  it('reports a failed finalize without adding a history row', async () => {
+  it('keeps the audio after a failed save and saves it on request', async () => {
+    const api = await renderReady();
+    const finalize = vi
+      .spyOn(api, 'finalizeAudio')
+      .mockResolvedValueOnce(fail('STORAGE_FAILED', 'Database locked'));
+    const cancel = vi.spyOn(api, 'cancelAudio');
+    await record();
+    fireEvent.click(screen.getByRole('button', { name: 'Stop recording' }));
+    expect((await screen.findByRole('alert')).textContent).toContain(
+      'The recording could not be saved, but its audio is kept.',
+    );
+    await screen.findByText('Not saved — save it again or discard it');
+    const saveAgain = screen.getByRole('button', { name: 'Try saving again' });
+    await waitFor(() => expect(document.activeElement).toBe(saveAgain));
+    expect(
+      screen.queryByRole('button', { name: 'Start recording' }),
+    ).toBeNull();
+    expect(screen.getByText(/No lectures yet/)).toBeTruthy();
+    expect(screen.getByLabelText('Lecture duration 00:01')).toBeTruthy();
+    expect(whisper.transcribe).not.toHaveBeenCalled();
+
+    fireEvent.click(saveAgain);
+    await screen.findByText('Hello class.');
+    expect(finalize).toHaveBeenCalledTimes(2);
+    expect(cancel).not.toHaveBeenCalled();
+    expect(unwrap(await api.listRecordings())).toHaveLength(1);
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('discards the audio after a failed save when asked', async () => {
     const api = await renderReady();
     vi.spyOn(api, 'finalizeAudio').mockResolvedValue(
       fail('STORAGE_FAILED', 'Database locked'),
     );
+    const cancel = vi.spyOn(api, 'cancelAudio');
     await record();
     fireEvent.click(screen.getByRole('button', { name: 'Stop recording' }));
+    const saveAgain = await screen.findByRole('button', {
+      name: 'Try saving again',
+    });
+    await waitFor(() => expect(saveAgain.hasAttribute('disabled')).toBe(false));
+    // Still failing: the audio stays and both choices remain.
+    fireEvent.click(saveAgain);
+    await waitFor(() => expect(saveAgain.hasAttribute('disabled')).toBe(false));
+    expect(screen.getByRole('alert').textContent).toContain('audio is kept');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Discard recording' }));
+    await screen.findByText('Idle — ready for a new lecture');
+    await waitFor(() => expect(cancel).toHaveBeenCalledOnce());
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(unwrap(await api.listRecordings())).toEqual([]);
+  });
+
+  it('discards the partial file when the last chunk cannot be saved', async () => {
+    const api = await renderReady();
+    const cancel = vi.spyOn(api, 'cancelAudio');
+    await record();
+    // Fails only the chunk MediaRecorder delivers as it stops.
+    vi.spyOn(api, 'appendAudio').mockResolvedValue(
+      fail('STORAGE_FAILED', 'Disk full'),
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Stop recording' }));
     expect((await screen.findByRole('alert')).textContent).toContain(
-      'Database locked',
+      'The recording could not be saved. Disk full',
     );
     await screen.findByText('Idle — ready for a new lecture');
-    expect(screen.getByText(/No lectures yet/)).toBeTruthy();
-    expect(whisper.transcribe).not.toHaveBeenCalled();
+    await waitFor(() => expect(cancel).toHaveBeenCalledOnce());
+    expect(
+      screen.queryByRole('button', { name: 'Try saving again' }),
+    ).toBeNull();
+    expect(unwrap(await api.listRecordings())).toEqual([]);
   });
 
   it('saves a failed transcription and retries it from storage', async () => {

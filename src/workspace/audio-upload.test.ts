@@ -74,10 +74,28 @@ it('reports a rejected chunk once and refuses to finalize', async () => {
   await vi.waitFor(() => expect(onError).toHaveBeenCalledOnce());
   upload.append(chunk('c'));
   await expect(upload.finish(lecture)).rejects.toMatchObject({
+    retryable: false,
     error: { code: 'STORAGE_FAILED', message: 'Disk full' },
   });
   expect(onError).toHaveBeenCalledOnce();
   expect(finalize).not.toHaveBeenCalled();
+});
+
+it('can finalize again after only the final save failed', async () => {
+  const api = createMockApi();
+  const finalize = vi
+    .spyOn(api, 'finalizeAudio')
+    .mockResolvedValueOnce(fail('STORAGE_FAILED', 'Database locked'));
+  const upload = new AudioUpload(api, begin);
+  upload.append(chunk('head'));
+  await expect(upload.finish(lecture)).rejects.toMatchObject({
+    retryable: true,
+    error: { code: 'STORAGE_FAILED' },
+  });
+  await expect(upload.finish(lecture)).resolves.toMatchObject({
+    audio: { byteLength: 1000 },
+  });
+  expect(finalize).toHaveBeenCalledTimes(2);
 });
 
 it('reports a failed begin', async () => {

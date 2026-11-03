@@ -12,7 +12,12 @@ import {
 } from '../shared/contracts';
 
 export class AudioUploadError extends Error {
-  constructor(readonly error: AppError) {
+  // `retryable`: only the final save failed and every chunk is still on disk,
+  // so finish() can be called again.
+  constructor(
+    readonly error: AppError,
+    readonly retryable = false,
+  ) {
     super(error.message);
     this.name = 'AudioUploadError';
   }
@@ -90,7 +95,8 @@ export class AudioUpload {
   }
 
   // Waits for every append, then creates the stored recording, or discards
-  // it when it is below minimumRecording.
+  // it when it is below minimumRecording. After a retryable failure it can be
+  // called again.
   async finish(details: {
     durationMs: number;
     speechMs: number;
@@ -111,14 +117,14 @@ export class AudioUpload {
       throw new RecordingRejectedError(rejection);
     }
     const recordingId = await this.begun;
-    return value(
-      await this.api.finalizeAudio({
-        recordingId,
-        chunkCount: this.sent,
-        durationMs: Math.round(details.durationMs),
-        title: details.title,
-      }),
-    );
+    const result = await this.api.finalizeAudio({
+      recordingId,
+      chunkCount: this.sent,
+      durationMs: Math.round(details.durationMs),
+      title: details.title,
+    });
+    if (!result.ok) throw new AudioUploadError(result.error, true);
+    return result.value;
   }
 
   // Discards the partial file. Safe to call at any time and more than once.
