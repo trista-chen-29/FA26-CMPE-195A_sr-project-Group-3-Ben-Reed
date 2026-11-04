@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { mergeCandidate, sameDeadline, sameTask } from './merge';
+import { coveredBy, mergeCandidate, sameDeadline, sameTask } from './merge';
 
 describe('sameTask', () => {
   it('collapses repeats and looser wordings', () => {
@@ -27,6 +27,18 @@ describe('sameTask', () => {
     );
     expect(sameTask('Submit homework 4', 'Turn in homework 4')).toBe(true);
     expect(sameTask('Study for the midterm', 'Midterm')).toBe(true);
+  });
+});
+
+describe('coveredBy', () => {
+  it('covers a repeat that is no more specific', () => {
+    expect(coveredBy('Quiz', 'Quiz')).toBe(true);
+    expect(coveredBy('Quiz', 'Quiz on recursion')).toBe(true);
+  });
+
+  it('does not cover a more specific or different task', () => {
+    expect(coveredBy('Quiz on recursion', 'Quiz')).toBe(false);
+    expect(coveredBy('Chapter 10', 'Chapter 1')).toBe(false);
   });
 });
 

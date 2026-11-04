@@ -3,7 +3,7 @@
 import type { Deadline, Task } from '../shared/contracts';
 import { resolveDeadline } from './dates';
 import type { Candidate } from './extract';
-import { sameDeadline, sameTask } from './merge';
+import { coveredBy, sameDeadline, sameTask } from './merge';
 
 // Upper bound on suggestions shown at once (#8), so a task-heavy or noisy
 // lecture can't bury the list. Anything past it is counted, not shown.
@@ -77,7 +77,7 @@ export function withFound(
   saved: readonly Task[] = [],
 ): SuggestionSession {
   const items = found
-    .filter(({ title }) => !session.answered.some((t) => sameTask(t, title)))
+    .filter(({ title }) => !session.answered.some((t) => coveredBy(title, t)))
     .map(({ title, due }) => {
       const existing = session.items.find((item) =>
         sameTask(item.title, title),
