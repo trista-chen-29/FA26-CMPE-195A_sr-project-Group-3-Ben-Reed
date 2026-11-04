@@ -1393,6 +1393,24 @@ describe('task suggestions', () => {
     ).toBeTruthy();
   });
 
+  it('lists at most 25 suggestions and says how many it left out', async () => {
+    const numbers = Array.from({ length: 30 }, (_, i) => i + 1);
+    whisper.transcribe.mockResolvedValue(
+      whisperResult(
+        numbers.map((n) => `Homework ${n} is due Friday.`).join(' '),
+      ),
+    );
+    taskModel.generate.mockResolvedValue(
+      taskReply(...numbers.map((n) => ({ title: `Homework ${n}` }))),
+    );
+    await recording({ liveTranscript: false });
+    stopRecording();
+    await screen.findByText(/5 more were found but not listed/);
+    expect(
+      screen.getAllByRole('button', { name: /^Add Homework/ }),
+    ).toHaveLength(25);
+  });
+
   it('keeps recording and transcribing when the task model cannot load', async () => {
     taskModel.load.mockRejectedValue(new Error('offline'));
     whisper.transcribe.mockResolvedValue(whisperResult('Hello class.'));

@@ -784,13 +784,10 @@ export function RecordingWorkspace({ api, preview }: Props) {
     if (!mounted.current) return;
     setSuggestions((previous) => {
       const session = previous[recording.id] ?? emptySession('idle');
-      const known = recording.tasks.map((task) => task.title);
+      // Saved tasks go in with their deadlines rather than as answered
+      // titles, so the same title due on another day is still suggested.
       const next = found
-        ? withFound(
-            { ...session, answered: [...session.answered, ...known] },
-            found,
-            day,
-          )
+        ? withFound(session, found, day, undefined, recording.tasks)
         : session;
       return {
         ...previous,
@@ -1229,6 +1226,7 @@ export function RecordingWorkspace({ api, preview }: Props) {
               percent={taskModelPercent}
               items={shownSuggestions.items}
               added={shownSuggestions.accepted}
+              overflow={shownSuggestions.overflow}
               disabled={busy}
               onAdd={(id) => void addSuggestion(id)}
               onDismiss={dismissSuggestion}
