@@ -26,6 +26,8 @@ type Props = {
   items: Suggestion[];
   // Added, but waiting for the recording to finish before they can be saved.
   added: Task[];
+  // Found but left out by the cap (MAX_SUGGESTIONS).
+  overflow: number;
   disabled: boolean;
   onAdd: (id: string) => void;
   onDismiss: (id: string) => void;
@@ -36,6 +38,7 @@ export function TaskSuggestions({
   percent,
   items,
   added,
+  overflow,
   disabled,
   onAdd,
   onDismiss,
@@ -121,6 +124,14 @@ export function TaskSuggestions({
               </li>
             ))}
           </ul>
+          {overflow > 0 && (
+            // Said out loud so a capped list isn't mistaken for everything
+            // that was found.
+            <p className="mt-2 text-[11px] text-warning-foreground">
+              Showing {items.length} suggestions. {overflow} more{' '}
+              {overflow === 1 ? 'was' : 'were'} found but not listed.
+            </p>
+          )}
         </>
       )}
     </div>
