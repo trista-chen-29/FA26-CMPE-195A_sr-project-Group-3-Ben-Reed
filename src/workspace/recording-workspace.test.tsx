@@ -1681,4 +1681,57 @@ describe('task suggestions', () => {
       ).toEqual(['Email the TA', 'Essay']),
     );
   });
+
+  it('keeps a suggestion found while Stop is saving the audio', async () => {
+    whisper.transcribe.mockResolvedValue(
+      whisperResult('The quiz is on Friday.'),
+    );
+    let answer!: (reply: string) => void;
+    taskModel.generate.mockImplementationOnce(
+      () => new Promise<string>((resolve) => (answer = resolve)),
+    );
+    // The pass after Stop fails, which keeps the live suggestions as they are.
+    taskModel.generate.mockRejectedValue(new Error('GPU lost'));
+    const api = await recording();
+    let finishFinalize = () => {};
+    const realFinalize = api.finalizeAudio.bind(api);
+    vi.spyOn(api, 'finalizeAudio').mockImplementationOnce(async (input) => {
+      await new Promise<void>((resolve) => (finishFinalize = resolve));
+      return realFinalize(input);
+    });
+    await screen.findByText(/Listening for assignments/);
+    await speakAndPause();
+    await waitFor(() => expect(taskModel.generate).toHaveBeenCalled());
+    stopRecording();
+    await waitFor(() => expect(api.finalizeAudio).toHaveBeenCalled());
+    await act(async () => answer(taskReply({ title: 'Quiz' })));
+    await act(async () => finishFinalize());
+    await screen.findByText('The quiz is on Friday.');
+    await waitFor(() => expect(screen.queryByText(/Finding tasks/)).toBeNull());
+    expect(screen.getByRole('button', { name: 'Add Quiz' })).toBeTruthy();
+  });
+
+  it('stops finding tasks when the audio cannot be saved', async () => {
+    whisper.transcribe.mockResolvedValue(
+      whisperResult('The quiz is on Friday.'),
+    );
+    let answer!: (reply: string) => void;
+    taskModel.generate.mockImplementationOnce(
+      () => new Promise<string>((resolve) => (answer = resolve)),
+    );
+    taskModel.generate.mockResolvedValue(taskReply());
+    const api = await recording();
+    vi.spyOn(api, 'finalizeAudio').mockResolvedValue(
+      fail('STORAGE_FAILED', 'Database locked'),
+    );
+    await screen.findByText(/Listening for assignments/);
+    // Two windows: the first is held in the model, the second queued.
+    await speakAndPause();
+    await speakAndPause();
+    await waitFor(() => expect(taskModel.generate).toHaveBeenCalledOnce());
+    stopRecording();
+    await screen.findByText(/Database locked/);
+    await act(async () => answer(taskReply()));
+    expect(taskModel.generate).toHaveBeenCalledOnce();
+  });
 });
