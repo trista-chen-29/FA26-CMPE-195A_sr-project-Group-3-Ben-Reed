@@ -1764,4 +1764,32 @@ describe('task suggestions', () => {
       prompts.some((p) => p.includes('Homework 1') && p.includes('essay')),
     ).toBe(false);
   });
+
+  it('shows the first task model download after Stop with captions off', async () => {
+    whisper.transcribe.mockResolvedValue(
+      whisperResult('The essay is due Monday.'),
+    );
+    let progress: (value: { loaded: number; total: number }) => void = () => {};
+    taskModel.onProgress.mockImplementation((listener) => {
+      progress = listener;
+      return () => {};
+    });
+    let loaded!: (backend: 'wasm') => void;
+    taskModel.load.mockReturnValue(
+      new Promise((resolve) => (loaded = resolve)),
+    );
+    taskModel.generate.mockResolvedValue(taskReply({ title: 'Essay' }));
+    await recording({ liveTranscript: false });
+    stopRecording();
+    await screen.findByText('The essay is due Monday.');
+    act(() => progress({ loaded: 40, total: 100 }));
+    expect(
+      await screen.findByText(/Loading the task model \(files download once\)/),
+    ).toBeTruthy();
+    expect(screen.getByText('40%')).toBeTruthy();
+    await act(async () => loaded('wasm'));
+    expect(
+      await screen.findByRole('button', { name: 'Add Essay' }),
+    ).toBeTruthy();
+  });
 });
