@@ -1,84 +1,86 @@
 # Catch demo guide
 
-All demo content must be synthetic. Do not record a real class, student,
-instructor, meeting, name, or deadline for the course demo.
+Use synthetic content and a separate demo profile. Do not capture a real class,
+student, instructor, or meeting. The example below is invented course content.
 
-## Current rebuild walkthrough
+## Current recording walkthrough
 
-The current app can demonstrate the integrated recording preview and rebuilt
-notebook interface:
+This walkthrough describes the current `main` branch. It uses the real Electron
+bridge, local audio/SQLite storage, and Whisper. Accepting the first-run
+disclosure does not start capture. Obtain permission from anyone who could be
+recorded and confirm that only synthetic speech will be captured before
+pressing Start.
 
-![Current Catch rebuild walkthrough](demo/current-workspace.gif)
+1. Run `npm start`. On a clean demo profile, review **Before you record**,
+   accept the disclosure, and show that the microphone is still idle.
+2. Enter a synthetic lecture title. Explain the first-use model download:
+   model files come to the device; lecture content is not uploaded.
+3. Enable live captions, choose **Start recording**, and grant OS microphone
+   access if requested. Read the synthetic script below. Show the timer, level
+   meter, model-loading progress, and then live text if the backend keeps up.
+4. Choose **Stop**. Show the final local transcription and saved history row.
+   Play the clip in this workspace. Confirm microphone release using the OS
+   input indicator. If transcription fails, show the error and Retry.
+5. Restart Catch and reopen the saved history item to check its transcript.
+   Reopened audio playback is not complete in this baseline; do not present it
+   as verified just because same-session playback worked.
+6. Start a new synthetic recording and Cancel. Check that no saved history row
+   was added and the microphone is released.
+7. Open **My notebook**, edit/export a sample note, and manage a manual to-do.
+   Explain that these localStorage notes/tasks are separate from SQLite
+   recordings. They were not extracted from the audio.
 
-1. Run `npm start`. Catch opens the **Recording workspace** with sample data.
-2. Open **Review recording consent** if the first-run dialog is not already
-   visible. Explain the local-first disclosure, accept it, and point out that
-   this does not request microphone access.
-3. Start and stop the preview recording to show the simulated controls. Explain
-   that no microphone, audio file, or transcription model is used.
-4. Select **Introduction to algorithms** in History and review its synthetic
-   transcript and tasks.
-5. Open **My notebook**, search for `algorithms`, filter by course, open the
-   sample session, edit its notes, and export the note as a text file.
-6. Open **To-dos**, add a synthetic task, and mark it complete.
-7. Open **Settings**, change the workspace name, restart, and show that the
-   notebook preview and consent choice persist in local storage.
+Record actual results and limitations in [verification](verification.md).
+This script is a procedure, not evidence that the steps have passed.
 
-Current screenshots:
-
-- [Recording consent](screenshots/recording-consent.jpg)
-- [Recording workspace](screenshots/recording-workspace.jpg)
-- [Notebook dashboard](screenshots/notebook-dashboard.jpg)
-- [Editable session](screenshots/session-editor.jpg)
-- [To-do list](screenshots/todo-list.jpg)
-
-This walkthrough does not demonstrate microphone capture, Whisper, or durable
-recording storage and must not be presented as the final pilot demo.
-
-## Synthetic lecture script for the final pilot demo
+## Synthetic lecture script
 
 > Today we compared linear search and binary search. Linear search checks items
 > one at a time, while binary search repeatedly halves a sorted list. Before our
 > next meeting, read chapter three. Submit a short comparison of the two search
-> methods by October 16. Remember to confirm the due date in the course site.
+> methods by November sixth. Confirm the due date in the course site.
 
-## Final demo sequence
+These words may produce imperfect captions. Do not treat the invented due date
+as a real course deadline or a task-extraction accuracy benchmark.
 
-Target length: about three minutes after the owning features are integrated.
+## Current UI media
 
-1. **Consent:** show the first-run disclosure, confirm instructor permission,
-   and explain that accepting does not start the microphone.
-2. **Recording:** start intentionally, visibly confirm the recording state,
-   read the synthetic script, and stop.
-3. **Transcript and tasks:** show local progress, live transcript/tasks if that
-   P1 feature is included, and the final reconciled transcript and extracted
-   tasks.
-4. **Editing:** correct one transcript phrase, change a task/deadline, add a
-   manual task, and show saved state.
-5. **History and playback:** restart Catch, reopen the recording, play a short
-   section, and verify the edits persisted.
-6. **Deletion:** confirm permanent deletion, show that history no longer lists
-   the recording, and verify its audio/transcript/tasks are gone from local
-   storage.
-7. **Privacy close:** state that lecture content stayed on-device and that any
-   future Google export sends only task metadata explicitly selected by the
-   student.
+The GIF and five screenshots below were recaptured from `main` on
+**November 4, 2026** with an isolated `Demo student` profile. The active
+recording frame used Chromium's fake media device so no real microphone or
+lecture content was captured. It verifies the current layout, not transcription
+accuracy or long-session behavior.
 
-## Completion status
+![Current Catch walkthrough](demo/current-workspace.gif)
 
-- Recording workspace and consent preview: integrated on `main`; issue #2
-  remains the tracking issue until its acceptance evidence is approved
-- Recording and bounded audio persistence: issue #3
-- SQLite, local files, preferences, and IPC: issue #4
-- Local Whisper, cache, and long-lecture inference: issue #5
-- Optional live transcript/task preview: issue #7
-- Final task extraction: issue #8
-- History, playback, and deletion: issue #11
-- Transcript/task editing and safe rebuild: issue #12
-- 75-minute pilot evidence: issue #13
-- Installers and three-OS smoke tests: issue #14
+- [Consent disclosure](screenshots/recording-consent.jpg)
+- [Recording preview](screenshots/recording-workspace.jpg)
+- [Notebook dashboard](screenshots/notebook-dashboard.jpg)
+- [Editable notebook session](screenshots/session-editor.jpg)
+- [Manual to-dos](screenshots/todo-list.jpg)
 
-Until those dependencies are merged and verified, issue #15 should use
-`Part of #15`, not `Closes #15`. The current screenshots cover the integrated
-preview; recapture the full sequence above when the pilot behavior is
-available.
+## Remaining final pilot demo
+
+Refresh the media and capture the complete three-minute flow once its owning
+features are integrated and checked:
+
+1. **Consent:** first-run disclosure and a per-lecture professor-permission
+   gate. Accepting the disclosure alone must not start recording.
+2. **Record and transcribe:** intentional Start/Stop, local model progress,
+   microphone release, live captions if enabled, and final transcript.
+3. **Tasks and editing:** extracted tasks (#8), saved transcript/task/deadline
+   edits and safe rebuilding (#12). Notebook manual tasks are not a substitute.
+4. **History/playback:** restart, reopen the recording, and play it (#11).
+5. **Deletion:** confirm permanent deletion and verify removal of the audio,
+   transcript, tasks, and row (#11/#16). The UI control is still missing.
+6. **Privacy:** content remains on-device; exported copies require separate
+   deletion. Future P2 Google exports require explicit task-metadata approval.
+
+Real recording/local persistence/short local-model runs are already documented
+in [workspace consent](workspace-consent.md), [storage](storage.md), and
+[transcription](transcription.md). Remaining release evidence includes bounded
+long-lecture decoding (#5), the 75-minute core workflow (#13), all three OS
+installers (#14), and the privacy/data-safety audit (#16).
+
+Issue #15 remains open until the final pilot demo, team-approved license, and
+remaining platform and long-session checks have evidence.

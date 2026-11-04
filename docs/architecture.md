@@ -1,132 +1,118 @@
 # Catch architecture
 
-The team's Fall 2026 report describes Catch as an on-device pipeline: laptop
-microphone audio enters Catch, a local Whisper model produces a transcript, a
-local task-extraction step produces action items, and future Google exports are
-separate integrations. The rebuild keeps that privacy boundary while adapting
-the diagram to Electron's renderer, preload, and main-process trust boundaries.
+Catch runs as an Electron desktop application with a React renderer, a narrow
+preload bridge, local SQLite/audio storage in main, and Whisper inference in a
+Web Worker. There is no Catch application server or HTTP API.
 
-## Current rebuild
+## Current data flow
 
 ```mermaid
 flowchart LR
-  USER[Student] --> UI[React renderer]
-  UI --> WORKSPACE[Recording workspace preview]
-  WORKSPACE --> CONSENT[(Consent choice in localStorage)]
-  WORKSPACE --> FIX[In-memory synthetic transcript, tasks, and history]
-  UI --> NOTEBOOK[Notebook workspace]
-  NOTEBOOK --> LS[(Notebook localStorage)]
-  CONTRACTS[Zod contracts + CatchApi] --> MOCK[Mock API used by tests/previews]
-  MOCK --> FIX
-  MAIN[Electron main] --> WINDOW[BrowserWindow lifecycle]
-  PRELOAD[Preload]:::empty
-
-  classDef empty stroke-dasharray: 5 5;
-```
-
-What exists today:
-
-- `src/app.tsx` provides navigation and opens the integrated recording
-  workspace by default. It also implements the notebook, editable notes,
-  search/filtering, manually managed to-dos, and settings.
-- Notebook data is saved under `catch-notebook-v1` in renderer
-  `localStorage`; initial content is synthetic and visibly identified.
-- The recording workspace simulates recording states and displays synthetic
-  transcript, task, and history fixtures. Those fixtures and simulated states
-  remain in memory; only the consent choice is saved under
-  `catch-workspace-consent-v1`.
-- `src/shared/contracts.ts` and `src/shared/api.ts` define the data and channel
-  contract. `src/shared/mock-api.ts` provides an in-memory implementation for
-  tests and previews.
-- `src/workspace/` contains the tested consent dialog and recording preview
-  integrated from issue #2.
-- `src/preload.ts` is still empty and `src/main.ts` currently owns only window
-  lifecycle. There is no SQLite, audio-file, or Whisper implementation in the
-  running app.
-
-## Pilot architecture
-
-```mermaid
-flowchart LR
-  USER[Student] --> CONSENT[Consent and professor-permission confirmation]
-  CONSENT --> MIC[Microphone capture]
-
-  subgraph RENDERER[Electron renderer]
-    MIC --> CHUNKS[Bounded audio chunks]
-    CHUNKS --> WORKER[Local Whisper Web Worker]
-    WORKER --> TRANSCRIPT[Editable transcript]
-    TRANSCRIPT --> EXTRACT[Local task extraction]
-    EXTRACT --> TASKS[Editable tasks]
-  end
-
-  subgraph TRUST[Validated desktop boundary]
-    API[Narrow window.api]
-    IPC[Named, validated IPC channels]
-    API --> IPC
-  end
-
-  subgraph MAIN[Electron main process]
-    STORE[SQLite metadata]
-    AUDIO[Local audio files]
-    PREFS[Preferences and private diagnostics]
-  end
-
-  CHUNKS --> API
-  TRANSCRIPT --> API
-  TASKS --> API
-  IPC --> STORE
-  IPC --> AUDIO
-  IPC --> PREFS
-  STORE --> API
-  AUDIO --> API
-
-  TASKS -. future explicit opt-in metadata only .-> GOOGLE[Google Tasks / Calendar]
+  USER[Student accepts disclosure and starts recording] --> MIC[Microphone]
+  MIC --> REC[MediaRecorder audio chunks]
+  MIC --> PCM[Mono PCM AudioWorklet]
+  PCM --> LIVE[Silence-aware live captions]
+  LIVE --> WORKER[Local Whisper Web Worker]
+  REC --> API[Named window.api methods]
+  API --> IPC[Main validates sender and payload]
+  IPC --> AUDIO[(Local audio files)]
+  IPC --> DB[(SQLite metadata, transcript, tasks, preferences)]
+  AUDIO --> FULL[Stop: read saved audio and decode complete clip]
+  FULL --> WORKER
+  WORKER --> UI[Transcript in React workspace]
+  UI --> API
+  UI --> HISTORY[Saved recording history]
+  NOTEBOOK[Separate notebook and manual to-dos] --> LS[(Renderer localStorage)]
 ```
 
 ### Process responsibilities
 
-- **Renderer:** accessible UI, microphone capture after consent, bounded audio
-  segmentation, local Whisper worker, transcript/task editing, and displaying
-  errors without putting lecture content in logs.
-- **Preload:** the only renderer bridge. It will expose one named method per
-  `CatchApi` channel through `contextBridge`; raw `ipcRenderer`, Node APIs, and
-  arbitrary file paths must never be exposed.
-- **Main process:** validates every IPC input, owns application data paths,
-  streams audio to disk, updates SQLite atomically, reads audio in bounded
-  ranges, handles OS microphone/storage operations, and deletes all data that
-  belongs to a recording.
-- **Worker:** downloads/loads the planned ONNX Whisper model, reuses its local
-  cache, and performs inference without sending lecture content to a server.
+- `src/main.ts` opens `CatchStore` under Electron's `userData`, registers IPC
+  and audio-only permission handlers, serves packaged assets from the isolated
+  `app://catch` origin, creates the sandboxed window, acquires the
+  single-instance lock, and prevents app suspension during capture.
+- `src/main/ipc.ts` checks the sender's main frame and trusted renderer URL,
+  validates inputs with shared zod schemas, and calls storage/OS operations.
+- `src/preload.ts` exposes one named method per channel through
+  `contextBridge`. It does not expose Node, raw `ipcRenderer`, or an arbitrary
+  channel invocation method. See Electron's
+  [contextBridge reference](https://www.electronjs.org/docs/latest/api/context-bridge).
+- `src/main/storage/` owns generated IDs, local paths, ordered audio writes,
+  revision-checked updates, and atomic SQLite export/replacement via `sql.js`.
+  See [storage](storage.md) for schema and persistence details.
+- `src/workspace/recording-workspace.tsx` loads saved preferences/history,
+  gates Start on consent, coordinates capture and transcription, saves results,
+  and offers Retry for failed transcription.
+- `src/audio/` captures playable audio and incremental mono PCM, resamples
+  audio, and finds silence-aware segment boundaries. Stop, Cancel, unmount,
+  and failed starts release microphone resources.
+- `src/transcription/` serializes worker inference, chooses WebGPU/WASM,
+  reports model progress, and filters likely noise hallucinations. The worker
+  downloads model assets and runs inference locally. See
+  [transcription](transcription.md) for backend policy and measured evidence.
 
-### Data flow and ownership
+## Recording lifecycle
 
-1. A student confirms permission and accepts the recording disclosure.
-2. The renderer requests microphone access only when recording starts.
-3. Ordered chunks cross the typed API and are appended to a partial local file;
-   the contracts cap each chunk at 4 MiB.
-4. The local worker converts bounded audio segments to transcript segments.
-5. Transcript and extracted tasks are saved through validated IPC. Students can
-   correct both before relying on them.
-6. History reads the local recording. Deletion must remove its audio,
-   transcript, tasks, and database row and be safe to retry.
-7. A future Google action may send only the task metadata the student selects.
-   It is outside the pilot's core path and cannot silently upload audio or
-   transcript content.
+1. Accept the first-run disclosure without starting the microphone. The
+   accepted preference is saved in SQLite. Obtain the instructor's permission
+   before recording; the current app does not enforce a separate per-lecture
+   confirmation.
+2. Start explicitly requests microphone access. `MediaRecorder` emits playable
+   chunks while the AudioWorklet supplies PCM for optional live captions.
+3. `AudioUpload` calls `beginAudio`, then ordered `appendAudio` calls. Main
+   appends to a generated `.partial` file and rejects sequence gaps. Each IPC
+   payload is capped at 4 MiB; capture can continue during inference.
+4. Stop releases the microphone. A clip shorter than one second or containing
+   no detected speech is cancelled instead of saved. Otherwise,
+   `finalizeAudio` checks the chunk count, renames the audio file, and creates
+   a `processing` recording.
+5. The renderer reads saved audio in ranges, assembles a Blob, and decodes the
+   complete clip to mono 16 kHz PCM. Whisper uses 30-second inference windows
+   with a 5-second stride. Whole-clip decoding still allocates the full PCM;
+   this is not the bounded long-lecture path required by #5.
+6. The final pass replaces live captions. Live text can fill in when that pass
+   fails or is empty. The transcript/status is saved through
+   `updateRecording`; a revision conflict is reloaded and retried once.
+7. History reads SQLite recordings. Cancel discards the unfinished file.
+   Startup recovery of interrupted files remains #10's work.
 
-Steps 2-7 describe the approved design, not completed behavior. Their owning
-issues are listed in [privacy, model, and limitations](privacy-model-and-limitations.md).
+## Two separate workspaces
 
-## Repository mapping
+The notebook in `src/app.tsx` saves notes, manual to-dos, sessions, and the
+editable workspace name under `catch-notebook-v1` in renderer `localStorage`.
+Its initial lectures/tasks are labeled sample content. It is not the SQLite
+recording task list and does not receive extracted tasks automatically.
 
-- `src/main.ts`: Electron lifecycle now; validated IPC and storage later.
-- `src/preload.ts`: future narrow `window.api` implementation.
-- `src/renderer.tsx` and `src/app.tsx`: renderer entry, navigation, and
-  notebook UI.
-- `src/workspace/`: integrated issue #2 consent and recording-workspace
-  preview.
-- `src/shared/`: contracts, channel names, result/error shapes, and mock API.
-- `src/components/ui/`: reusable UI primitives.
-- `forge.config.mts`: package makers, Vite entries, and Electron security fuses.
+Electron uses the real `window.api`. If it is absent (for example, a browser
+preview), `src/workspace/preview-api.ts` supplies synthetic history and an
+in-memory audio store. That fallback still uses a real microphone and local
+Whisper; recordings disappear on reload. Only its consent/live-caption
+preferences persist in preview `localStorage`. It is not durable recording
+evidence.
 
-There is intentionally no HTTP API or Catch application server in this
-architecture.
+## Remaining pilot and later work
+
+Task extraction (#8), saved transcript/task editing (#12), complete history
+playback/deletion controls (#11), private diagnostic persistence and recovery
+(#10), and bounded long-lecture decoding (#5) remain open. Storage already has
+task/update/delete APIs; their presence does not establish those UI workflows.
+The diagnostics IPC validates events but does not write a diagnostic log yet.
+
+P2 Google exports are not implemented. Future exports require an explicit
+selection/approval of task metadata and must preserve the local core workflow.
+
+## Repository map
+
+- `src/renderer.tsx`, `src/app.tsx`: React entry, navigation, and notebook.
+- `src/workspace/`: consent, recorder, audio upload, and saved history UI.
+- `src/audio/`: microphone, AudioWorklet, decoder, segmentation, and tests.
+- `src/transcription/`: Whisper client, worker, engine, captions, and tests.
+- `src/main/`: storage, validated IPC, permissions, lifecycle helpers, and the
+  packaged `app://catch` protocol.
+- `src/shared/`: contracts, channel names, result/error shapes, and mocks.
+- `src/components/ui/`: shadcn/Base UI components.
+- `forge.config.mts`, `vite.*.config.mts`: host packaging and Vite build entries.
+
+Upstream background: [React](https://react.dev/learn),
+[Vite](https://vite.dev/guide/), and
+[Transformers.js configuration](https://huggingface.co/docs/transformers.js/custom_usage).
