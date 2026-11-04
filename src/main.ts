@@ -1,6 +1,7 @@
 import {
   app,
   BrowserWindow,
+  Menu,
   net,
   powerSaveBlocker,
   protocol,
@@ -21,6 +22,7 @@ import {
   acquireSingleInstanceLock,
   showExistingWindow,
 } from './main/lifecycle';
+import { menuTemplate } from './main/menu';
 import { isTrustedRendererUrl } from './main/security';
 import { CatchStore } from './main/storage/store';
 
@@ -104,6 +106,15 @@ if (!started && isPrimaryInstance) {
     installPermissionHandlers(
       session.defaultSession,
       MAIN_WINDOW_VITE_DEV_SERVER_URL,
+    );
+    // Linux shows an empty About panel without these, and the package name
+    // is lowercase.
+    app.setAboutPanelOptions({
+      applicationName: 'Catch',
+      applicationVersion: app.getVersion(),
+    });
+    Menu.setApplicationMenu(
+      Menu.buildFromTemplate(menuTemplate(process.platform, !app.isPackaged)),
     );
     createWindow();
     app.on('second-instance', () =>
