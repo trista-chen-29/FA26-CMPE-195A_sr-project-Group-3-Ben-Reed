@@ -1,10 +1,14 @@
 import { expect, it, vi } from 'vitest';
+import { ModelRegistry, PretrainedConfig } from '@huggingface/transformers';
 import { TranscriptionError } from './protocol';
 import {
   createWhisperEngine,
   wasmThreads,
+  whisperCacheOptions,
   type Asr,
   type EngineDeps,
+  type Device,
+  type DType,
 } from './whisper-engine';
 
 const second = new Float32Array(16_000).fill(0.1);
@@ -291,3 +295,50 @@ it('returns the selected model and releases the loaded pipeline', async () => {
   await engine.dispose();
   expect(asr.dispose).toHaveBeenCalledOnce();
 });
+
+it.each([base, tiny])(
+  'inspects the loaded encoder files for %s across runtime plans',
+  async (model) => {
+    const config = new PretrainedConfig({
+      model_type: 'whisper',
+      is_encoder_decoder: true,
+    });
+    const plans: [Device, DType, string, string][] = [
+      [
+        'webgpu',
+        { encoder_model: 'fp16', decoder_model_merged: 'q4' },
+        'encoder_model_fp16.onnx',
+        'decoder_model_merged_q4.onnx',
+      ],
+      [
+        'webgpu',
+        { encoder_model: 'fp32', decoder_model_merged: 'q4' },
+        'encoder_model.onnx',
+        'decoder_model_merged_q4.onnx',
+      ],
+      [
+        { encoder_model: 'webgpu', decoder_model_merged: 'wasm' },
+        { encoder_model: 'fp16', decoder_model_merged: 'q8' },
+        'encoder_model_fp16.onnx',
+        'decoder_model_merged_quantized.onnx',
+      ],
+      [
+        'wasm',
+        'q8',
+        'encoder_model_quantized.onnx',
+        'decoder_model_merged_quantized.onnx',
+      ],
+    ];
+    for (const [device, dtype, encoder, decoder] of plans) {
+      // Real installed registry, synthetic config: no model or network access.
+      const files = await ModelRegistry.get_model_files(model, {
+        config,
+        ...whisperCacheOptions(device, dtype),
+      } as never);
+      expect(files.filter((file) => file.endsWith('.onnx'))).toEqual([
+        `onnx/${encoder}`,
+        `onnx/${decoder}`,
+      ]);
+    }
+  },
+);

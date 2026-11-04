@@ -45,6 +45,22 @@ export type DType = string | Record<string, string>;
 // One backend for the whole model, or one per model file.
 export type Device = Backend | Record<string, Backend>;
 
+export function whisperCacheOptions(device: Device, dtype: DType) {
+  // Transformers.js 4.3.1's registry names Whisper's encoder session `model`,
+  // while pipeline loading names it `encoder_model`. Inspect the same files
+  // that loading uses, including the split Intel GPU/WASM plan.
+  return {
+    device:
+      typeof device === 'string'
+        ? device
+        : { ...device, model: device.encoder_model },
+    dtype:
+      typeof dtype === 'string'
+        ? dtype
+        : { ...dtype, model: dtype.encoder_model },
+  };
+}
+
 export type EngineDeps = {
   createPipeline(
     model: TranscriptionModelId,

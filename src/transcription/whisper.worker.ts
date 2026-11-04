@@ -9,6 +9,7 @@ import { TranscriptionModelId } from './model-catalog';
 import {
   createWhisperEngine,
   wasmThreads,
+  whisperCacheOptions,
   type Asr,
   type EngineDeps,
 } from './whisper-engine';
@@ -43,11 +44,11 @@ const deps = {
     return asr as unknown as Asr;
   },
   async inspectPipeline(model, device, dtype) {
-    const options = { device, dtype: dtype as never };
+    const options = whisperCacheOptions(device, dtype);
     const status = await ModelRegistry.is_pipeline_cached_files(
       'automatic-speech-recognition',
       model,
-      options,
+      options as never,
     );
     if (status.allCached) return { cached: true, downloadBytes: 0 };
     const missing = status.files.filter((file) => !file.cached);

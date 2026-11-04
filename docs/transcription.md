@@ -170,6 +170,45 @@ This single clear synthetic sentence does not establish natural-speech
 accuracy. Tiny's quality trade-off still needs classroom-like speech, accents,
 noise and longer samples on macOS, Windows and Linux.
 
+### November 4, 2026 - rebase and cache regression check
+
+Rebased onto `main` at `13ad45b`, preserving silent/short recording rejection,
+the isolated packaged renderer, and the existing WASM thread policy. On macOS
+26.6.2 arm64 with Node.js 24.13.0:
+
+- `npm test`: 22 files and 245 tests passed; typecheck and lint passed.
+- macOS arm64 packaging passed after the worker changes.
+- A clean temporary Electron profile completed Base → Tiny → Base, showing
+  uncached download confirmation and byte progress. A full restart retained
+  Tiny as the active model. Cached switching succeeded after the fix below.
+- With Chromium's fake audio device, both models completed live and final
+  transcription, and Settings disabled model switching during recording.
+  Previously saved synthetic recordings remained unchanged after switching.
+- DevTools Offline mode cancelled the development server's worker-module
+  request before inference. The app showed "The speech model could not be
+  started. Please retry." Restoring connectivity and retrying succeeded. This
+  attempt does not establish packaged Electron offline behavior.
+- Both cached q8 models transcribed a new 6.45-second synthetic macOS-voice
+  fixture on the Node CPU backend with remote models disabled and
+  `local_files_only` enabled: Base loaded in 284 ms and inferred in 528 ms;
+  Tiny loaded in 196 ms and inferred in 342 ms. Each made 1 word error out of
+  15 reference words. These are CPU comparison measurements, not Electron
+  WebGPU/WASM accuracy measurements.
+
+Manual switching exposed a Transformers.js 4.3.1 registry mismatch: cache file
+discovery calls Whisper's encoder session `model`, while loading uses
+`encoder_model`. Without an alias, the registry inspected the fp32 encoder
+after an fp16 encoder had already been cached, causing an unnecessary download
+prompt and preventing cached offline switching. `whisperCacheOptions` supplies
+the alias for cache inspection. Regression tests use the installed registry
+with a synthetic config and no downloads to check both models' encoder/decoder
+filenames for fp16, fp32, split Intel, and WASM plans.
+
+The live-recording UI checks used generated device audio, which can produce
+hallucinated words; they verify wiring and persistence, not speech quality.
+Real microphone quality, natural classroom speech, Windows/Linux switching,
+and the full 75-minute workflow remain unverified by this pass.
+
 The packaged app contains no `node_modules` (`onnxruntime-node` from the
 Transformers.js dependency tree is not bundled); the asar holds the worker and
 the ONNX runtime assets.
