@@ -34,6 +34,12 @@ keep the feature portion specific, for example
 
 ## Develop and test
 
+Read the issue, trace the relevant flow, search existing patterns, and check
+history and current official docs before editing. Share the context, approach,
+files, risks, and verification plan and obtain human approval as required by
+`AGENTS.md`. Changes to contracts, IPC, schema, dependencies, security settings,
+or network access need explicit approval.
+
 Install once from the lockfile:
 
 ```bash
@@ -88,8 +94,7 @@ should contain:
 - explicit follow-ups that remain owned by other issues.
 
 At least one teammate reviews the change. The author resolves comments, keeps
-the branch current with `main`, and waits for green CI. Do not merge your own PR
-unless the team explicitly agrees to that workflow.
+the branch current with `main`, and waits for green CI. Do not merge your own PR.
 
 ## Definition of done
 

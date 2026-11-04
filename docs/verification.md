@@ -3,6 +3,95 @@
 This log records commands that were actually run for issue #15. It does not
 turn mocked or packaging checks into product-feature evidence.
 
+## November 4, 2026 - rebase and current UI refresh
+
+Baseline: `main` at `cc31f59`, including silent/short recording rejection and
+the isolated `app://catch` renderer with multi-threaded WASM. Environment:
+macOS 26.6.2 arm64, Node.js 24.13.0, npm 11.6.2.
+
+- Rebased the documentation branch onto that exact `main` commit. The branch's
+  `package.json` and `package-lock.json` match `main`; no source or dependency
+  changes are part of this update.
+- `npm test`: 20 files and 220 tests passed.
+- `npm run typecheck`, `npm run lint`, `git diff --check`, and macOS arm64
+  `npm run package`: passed.
+- A local-link check covered the README and changed Markdown guides; every
+  relative link and media target exists.
+- The refreshed GIF contains five 1200 x 760 frames with a 2.5-second delay per
+  frame. Five JPEG screenshots were also visually checked.
+
+Manual review used `npm start` with an isolated temporary profile:
+
+- The first-run disclosure rendered over the real empty recording workspace.
+  Accepting it left the recorder idle and saved consent in the temporary
+  profile. The workspace name was changed to the synthetic `Demo student`.
+- The current notebook dashboard, sample session editor, and manual to-do list
+  rendered. These notebook samples are separate from SQLite recordings.
+- Catch was relaunched with Chromium's built-in fake media device. Starting the
+  synthetic `Synthetic algorithms demo` showed the active timer, level meter,
+  Stop/Cancel controls, and local-model loading state. The real microphone was
+  not used.
+- The app was closed without saving that synthetic run. This UI check does not
+  verify final transcription quality, persistence after Stop, microphone
+  hardware behavior, or a long session.
+
+The refreshed screenshots and walkthrough contain no real lecture, student,
+instructor, task, or filesystem-path data. The existing Vite
+`configLoader: 'native'` warning still appeared and did not prevent startup.
+
+## October 27, 2026 - documentation refresh against main
+
+Baseline: `main` at `cd2b93f`, including SQLite/IPC (#95), recording/local
+Whisper/live captions (#97), and lifecycle safeguards (#102/#105/#106).
+Environment: macOS 26.6.2 arm64, Node.js 24.13.0, npm 11.6.2.
+
+- Merged that baseline into the existing PR branch without committing. The
+  only merge conflict was the root Node engine declaration in
+  `package-lock.json`; it now matches `package.json`.
+- Compared the resolved lockfile with `main`: every dependency entry was
+  preserved, including `sql.js` and `@huggingface/transformers`. Only the root
+  engine declaration differs. No dependency was added or upgraded by this fix.
+- `npm test`: 19 files, 182 tests passed. `npm run typecheck` and
+  `npm run lint`: passed. Source code matches the integrated `main` baseline.
+- An isolated source copy excluded `.git`, `node_modules`, `.vite`, and `out`.
+  Under explicit Node.js 24.13.0, `npm ci --prefer-offline`, tests (182),
+  typecheck, lint, and `npm run package` all passed. Packaging produced a
+  `darwin/arm64` app. This is fresh-copy evidence, not a new remote-clone or
+  clean-machine installer test.
+- The first sandboxed install selected Node 25.2.1 outside the project and
+  warned `npm warn EBADENGINE Unsupported engine`. It failed downloading
+  `sql.js` with `getaddrinfo ENOTFOUND registry.npmjs.org`. The successful retry
+  explicitly selected Node 24 and allowed the required registry access.
+- The successful install reported 12 dependency vulnerabilities (3 moderate,
+  7 high, 2 critical). No automated dependency fixes were applied.
+- A local-link check verified Markdown links and media targets; formatting
+  was limited to the changed documentation and resolved lockfile.
+
+Manual review used `npm start -- -- --user-data-dir=<temporary-demo-profile>`:
+
+- The real Electron workspace opened with empty recording history, rather
+  than a synthetic recording preview. The first-run disclosure appeared.
+- Dismissal returned to the idle workspace. Explicit disclosure acceptance
+  saved `consentAccepted=true` in the temporary profile's SQLite database.
+  The recorder stayed idle at `00:00`; its recording count remained zero.
+- No microphone recording, model download/inference, 75-minute run, installer,
+  or new platform-quality check was performed for this documentation fix.
+  Prior real-model/Linux evidence remains in [transcription](transcription.md)
+  and [workspace consent](workspace-consent.md), with its original limitations.
+- Vite emitted this existing warning at startup: `Your Vite config uses
+features that are unsupported by configLoader: 'native'`, identifying
+  `__dirname` in `vite.renderer.config.mts`. The app still loaded.
+
+The full final demo, a team-approved license, and remaining pilot/platform
+verification still belong to #15 and its linked issues; this documentation
+refresh did not close #15.
+
+## Historical evidence
+
+The sections below describe the code available on those dates, before real
+recording, SQLite/IPC, and Whisper were integrated. Their preview-only limits
+are historical and do not describe today's feature status.
+
 ## October 18, 2026 - post-integration documentation refresh
 
 Environment:

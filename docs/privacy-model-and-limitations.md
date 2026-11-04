@@ -1,113 +1,109 @@
 # Privacy, model, storage, and limitations
 
-This page separates current behavior from planned pilot behavior. Statements
-about the design are not evidence that the corresponding feature is complete.
+This page describes the privacy boundary, storage behavior, and limitations of
+the current `main` branch.
 
-## What the current rebuild does
+## Data saved on this device
 
-- The running notebook preview saves sessions, notes, manually managed to-dos,
-  and the workspace name in renderer `localStorage` under
-  `catch-notebook-v1`.
-- Initial notebook content and `src/workspace/fixtures.ts` are synthetic. The
-  default recording workspace displays those in-memory fixtures and simulated
-  recording states; it does not capture audio or run a model.
-- The integrated consent preview stores an accepted/declined choice under
-  `catch-workspace-consent-v1`. No real student audio or lecture content is
-  included in the repository.
-- The current preload is empty. There are no main-process IPC handlers,
-  database writes, audio files, model downloads, or Google integrations in the
-  running app.
-- No recording-level playback or complete deletion control is available. A
-  contributor may clear the preview through browser/application data, but that
-  is not the product deletion experience required by issue #11.
+- Electron main stores recording metadata, transcripts, recording-linked tasks,
+  and consent/live-caption preferences in `catch.sqlite` under
+  `app.getPath('userData')`. Playable audio is stored in `recordings/` there.
+  These files are not encrypted by Catch. See [storage](storage.md).
+- The separate notebook stores notes, sessions, manual to-dos, and the editable
+  workspace name in renderer `localStorage` (`catch-notebook-v1`). It is not
+  synchronized with the SQLite recording task list.
+- Model files use the browser's `transformers-cache` Cache API cache. Dev and
+  packaged origins have separate caches. Cache contents can be evicted, and a
+  different backend/precision can require additional model files.
+- Browser previews without `window.api` hold recordings in memory until
+  reload. They persist only consent/live-caption settings in preview
+  `localStorage`, alongside the separate notebook data.
 
-## Planned local model
+Electron documents the platform defaults for `userData` in its
+[app path reference](https://www.electronjs.org/docs/latest/api/app#appgetpathname):
+macOS uses `~/Library/Application Support/catch`, Windows uses `%APPDATA%/catch`,
+and Linux uses `$XDG_CONFIG_HOME/catch` or `~/.config/catch`. The runtime path
+is the source of truth; the storage API returns the actual fixed targets.
+Do not include a user's absolute paths in logs or bug reports.
 
-Issue [#5](https://github.com/SJSU-CMPE-195/FA26-CMPE-195A_sr-project-Group-3-Ben-Reed/issues/5)
-plans to use
-[`onnx-community/whisper-base.en`](https://huggingface.co/onnx-community/whisper-base.en),
-an ONNX version of the English Whisper base model that can be loaded with
-Transformers.js.
+## Model, download, and offline use
 
-The intended first-use behavior is:
+Catch currently uses
+[`onnx-community/whisper-base.en`](https://huggingface.co/onnx-community/whisper-base.en)
+through Transformers.js 4.3.1 in a Web Worker. It downloads model assets from
+Hugging Face, shows progress, and runs inference on-device. Model requests do
+not contain the recording, transcript, notes, or task content. ONNX WASM runtime
+assets are bundled with the app.
 
-1. Catch clearly explains that transcription requires a one-time model-file
-   download.
-2. The model host receives an ordinary request for model assets; Catch does not
-   attach audio, transcripts, notes, or task content to that request.
-3. The downloaded assets are cached on the device and reused for later local
-   inference, including offline use when the cache is complete.
-4. Settings/storage UI will show the actual cache location and provide any
-   removal control only after the implementation is known and tested.
+The backend depends on the device: WebGPU uses an fp16/fp32 encoder and q4
+decoder; Intel uses a WASM q8 decoder; the CPU fallback uses WASM q8. The
+packaged renderer's isolated `app://catch` origin lets WASM use up to four
+threads. Approximate model downloads range from 77 MB to 206 MB for the
+documented configurations.
+See [transcription](transcription.md) for exact policy, download estimates,
+Fedora real-model measurements, and offline-cache evidence. Cached use requires
+all files for the chosen backend/precision; first use with an incomplete cache
+needs a connection. Failed transcription keeps the audio and offers Retry.
 
-The rebuild does not yet include `@huggingface/transformers`, a cache path, a
-download progress UI, WebGPU/WASM inference, or offline-cache evidence. The
-exact asset size, cache location, and fallback performance must therefore be
-documented by #5 rather than guessed here.
+## Network and diagnostics
 
-## Planned local storage and deletion
+There is no Catch backend, telemetry, analytics, cloud sync, or Google export.
+The core design keeps audio, transcripts, notes, and tasks on-device. Model
+assets are downloaded, and Electron may also download spellcheck dictionaries
+on Windows/Linux. See Electron's
+[spellchecker documentation](https://www.electronjs.org/docs/latest/tutorial/spellchecker).
+The app-wide network audit remains #16; do not treat a model-download check as
+proof that every network request has been audited.
 
-Issue [#4](https://github.com/SJSU-CMPE-195/FA26-CMPE-195A_sr-project-Group-3-Ben-Reed/issues/4)
-owns SQLite, local audio paths, preferences, and the validated preload/IPC
-implementation. Issue [#11](https://github.com/SJSU-CMPE-195/FA26-CMPE-195A_sr-project-Group-3-Ben-Reed/issues/11)
-owns reopening, playback, and permanent recording deletion.
+The diagnostics channel validates `DiagnosticEvent` tokens and drops invalid
+events, but durable diagnostics are not implemented (#10). Dev caption logs
+contain numeric timing/quality metrics and backend/device identifiers. Lecture
+text, task titles, audio, and user paths must stay out of logs/error messages.
 
-The shared contract requires a recording delete to remove audio, transcript,
-tasks, and the database row. It is designed to succeed when the record is
-already gone so an interrupted deletion can be retried. That contract is not
-proof that files are currently deleted; filesystem and restart evidence must be
-recorded by #11 and audited by #16.
+## Consent, retention, and deletion
 
-## Network and privacy boundary
+Accepting the first-run disclosure saves consent and does not start recording.
+Start rechecks consent and requests microphone access. Stop, Cancel, unmount,
+and failed starts release capture resources. Obtain permission from the
+instructor and other recorded participants before using Catch; the current app
+does not enforce a separate per-lecture confirmation.
 
-The MVP must not send student audio, transcripts, notes, or tasks to a Catch
-server. There is no Catch backend in the current repository. The
-`DiagnosticEvent` contract restricts diagnostic event/detail tokens and rejects
-sentence-like or path-like detail. `AppError.message` is only length-bounded,
-so the schema alone cannot prevent private content from being logged.
-Implementations must never put lecture text, task titles, audio, or user paths
-in error messages, and issues #10 and #16 must verify the emitted logs.
+Saved recordings remain in app data. Cancel removes the unfinished recording,
+and Stop also discards clips under one second or with no detected speech. A
+crash may leave `.partial` files, and startup recovery is not implemented.
+Storage implements recording deletion (audio, transcript, tasks, and row), but
+there is no in-app permanent-deletion control yet (#11). Removing a notebook
+session does not delete a SQLite recording. The complete deletion audit is #16.
 
-Two future network boundaries are intentionally narrow:
+For a complete local reset, quit Catch and remove its app-data folder only
+after identifying it and deciding which data to keep. This loses recordings,
+transcripts, tasks, notebook data, and preferences. A browser preview stores
+its data under that browser's separate origin. Exported notes and backups
+remain separate and need their own deletion. Do not assume uninstalling the
+app removes saved data; per-OS uninstall behavior still needs verification.
 
-- A model download may retrieve model files, never upload lecture content.
-- P2 Google Tasks/Calendar integrations may send only task metadata that the
-  student explicitly selects and approves. They must be optional and must not
-  weaken the local core workflow or silently send a transcript.
+## Evidence and remaining limitations
 
-## Consent requirements
+- Real capture, local SQLite persistence, live captions, and short local-model
+  checks are documented in [workspace consent](workspace-consent.md),
+  [storage](storage.md), and [transcription](transcription.md). Their results
+  are specific to the machines and code versions recorded there.
+- The complete 75-minute workflow is unverified. Stop currently assembles and
+  decodes the whole clip; streaming audio writes do not prove bounded
+  transcription memory. #5/#13 own that remaining evidence.
+- Whisper can omit or invent text. Noise, accents, overlapping speakers, and
+  technical vocabulary need natural-speech checks; verify deadlines against
+  official course sources.
+- Automatic task extraction (#8), recording-linked editing (#12), and the
+  complete playback/deletion workflow (#11) remain open. Notebook manual tasks
+  and sample tasks are not extracted-task evidence.
+- Hardware minimums and three-platform installer support are not established.
+  A successful source/package run does not prove an installable pilot release.
+- Signed/notarized distribution, a complete accessibility audit, crash
+  recovery, and the privacy/network audit remain unfinished.
+- Future P2 Google integrations may send only explicitly selected and approved
+  task metadata. They must not silently upload audio or transcripts or weaken
+  the local core workflow.
 
-- The student must have the instructor's or speaker's permission before
-  recording and must follow applicable school policy and law.
-- Opening Catch or accepting the disclosure must not start the microphone.
-- Catch requests microphone access only as part of an explicit start action.
-- The UI must visibly announce recording state and release the microphone after
-  stop, cancel, failure, and application exit.
-- Exported copies are outside recording deletion and must be deleted separately.
-
-Issue #2 tracks the first-run disclosure/workspace acceptance criteria; its
-preview is integrated in the current app. Issue #86 tracks the broader
-privacy-policy and lecture-recording-consent language.
-
-## Evidence-based limitations
-
-- **Recording duration:** the 75-minute target is unverified. Chunk schemas and
-  mocks do not prove bounded memory or durable long recordings.
-- **Transcription:** no real-model inference has been run in the rebuild. Noise,
-  accents, overlapping speakers, microphone quality, and technical vocabulary
-  can reduce accuracy. Students must verify deadlines against official course
-  sources.
-- **Task extraction:** the current notebook tasks are synthetic or manually
-  entered. Accuracy and deduplication have not been measured.
-- **Hardware:** no minimum CPU, memory, or GPU has been established. Planned
-  WebGPU and WASM paths need real-device measurements.
-- **Platforms:** only the source/check workflow on macOS arm64 and Ubuntu CI are
-  currently recorded. Windows and real Linux desktop installation remain
-  unverified.
-- **Releases:** the macOS bundle has only an ad-hoc signature; no Developer ID
-  signed/notarized macOS release or signed Windows installer is available.
-- **Accessibility:** the rebuild includes keyboard-tested components, but a
-  complete keyboard, screen-reader, zoom, and contrast audit remains open.
-
-See [installation](installation.md) and [verification evidence](verification.md)
-for dated build results.
+See [installation](installation.md) and [verification](verification.md) for
+dated build evidence and its limitations.
