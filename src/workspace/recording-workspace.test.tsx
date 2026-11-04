@@ -474,7 +474,7 @@ describe('recording workspace with shared mocks', () => {
     expect(modelController.activate).toHaveBeenCalledWith(
       'onnx-community/whisper-tiny.en',
     );
-    fireEvent.click(screen.getByRole('button', { name: 'Start recording' }));
+    await startRecording();
     await screen.findByText('Recording — microphone in use');
     expect(modelController.activate).toHaveBeenLastCalledWith(
       'onnx-community/whisper-tiny.en',
@@ -497,8 +497,7 @@ describe('recording workspace with shared mocks', () => {
       />,
     );
     await waitFor(() => expect(availability).toHaveBeenLastCalledWith(true));
-    fireEvent.click(screen.getByRole('button', { name: 'Start recording' }));
-    await screen.findByText('Recording — microphone in use');
+    await startRecording();
     await waitFor(() => expect(availability).toHaveBeenLastCalledWith(false));
     const transcription = deferTranscription();
     fireEvent.click(screen.getByRole('button', { name: 'Stop recording' }));
