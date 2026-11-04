@@ -1734,4 +1734,34 @@ describe('task suggestions', () => {
     await act(async () => answer(taskReply()));
     expect(taskModel.generate).toHaveBeenCalledOnce();
   });
+
+  it('scans a live-caption fallback a few sentences at a time', async () => {
+    const live =
+      'Homework 1 is due Friday. Recursion splits a problem. ' +
+      'Each call gets smaller. The essay is due Monday.';
+    whisper.transcribe.mockImplementation(async (samples: Float32Array) =>
+      samples === decodedSamples
+        ? Promise.reject(new TranscriptionError('inference-failed'))
+        : whisperResult(live),
+    );
+    taskModel.generate.mockResolvedValue(taskReply());
+    await recording();
+    await screen.findByText(/Listening for assignments/);
+    await speakAndPause();
+    await waitFor(() => expect(taskModel.generate).toHaveBeenCalled());
+    const liveCalls = taskModel.generate.mock.calls.length;
+    stopRecording();
+    await screen.findByText(/Showing the live captions instead/);
+    await waitFor(() =>
+      expect(taskModel.generate.mock.calls.length).toBeGreaterThan(liveCalls),
+    );
+    await waitFor(() => expect(screen.queryByText(/Finding tasks/)).toBeNull());
+    const prompts = taskModel.generate.mock.calls
+      .slice(liveCalls)
+      .map(([messages]) => messages.at(-1).content as string);
+    // A whole lecture in one prompt would overflow the model's output.
+    expect(
+      prompts.some((p) => p.includes('Homework 1') && p.includes('essay')),
+    ).toBe(false);
+  });
 });
