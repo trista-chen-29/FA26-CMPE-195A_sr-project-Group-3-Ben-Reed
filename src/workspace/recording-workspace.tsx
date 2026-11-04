@@ -144,6 +144,21 @@ export function RecordingWorkspace({ api, preview }: Props) {
   // while recording, before the recording has an id.
   const [liveSuggestions, setLiveSuggestions] =
     useState<SuggestionSession | null>(null);
+  // Mirrors `liveSuggestions` as soon as it changes, for Stop: it reads the
+  // list after awaiting the audio save, when its render's copy may be stale.
+  const liveSuggestionsRef = useRef<SuggestionSession | null>(null);
+  const updateLiveSuggestions = (
+    update:
+      | SuggestionSession
+      | null
+      | ((previous: SuggestionSession | null) => SuggestionSession | null),
+  ) => {
+    liveSuggestionsRef.current =
+      typeof update === 'function'
+        ? update(liveSuggestionsRef.current)
+        : update;
+    setLiveSuggestions(liveSuggestionsRef.current);
+  };
   const [suggestions, setSuggestions] = useState<
     Record<string, SuggestionSession>
   >({});
@@ -377,7 +392,7 @@ export function RecordingWorkspace({ api, preview }: Props) {
         captioner?.cancel();
         setCaptions(null);
         stopLiveTasks();
-        setLiveSuggestions(null);
+        updateLiveSuggestions(null);
         throw caught;
       }
       upload = new AudioUpload(
@@ -422,6 +437,9 @@ export function RecordingWorkspace({ api, preview }: Props) {
         });
       } catch (caught) {
         captioner?.cancel();
+        // No recording to attach them to, so stop the model's queued work.
+        stopLiveTasks();
+        updateLiveSuggestions(null);
         if (mounted.current) {
           setCapture(null);
           setLevel(0);
@@ -447,13 +465,13 @@ export function RecordingWorkspace({ api, preview }: Props) {
       // Live suggestions carry over to the recording they came from. The pass
       // after Stop covers anything the live extractor hadn't reached.
       stopLiveTasks();
-      const session = liveSuggestions ?? emptySession('idle');
+      const session = liveSuggestionsRef.current ?? emptySession('idle');
       suggestionsRef.current = {
         ...suggestionsRef.current,
         [recording.id]: session,
       };
       setSuggestions(suggestionsRef.current);
-      setLiveSuggestions(null);
+      updateLiveSuggestions(null);
       void transcribe(recording, liveText);
     });
   deviceLost.current = () =>
@@ -484,7 +502,7 @@ export function RecordingWorkspace({ api, preview }: Props) {
       heard.push(text);
     };
     const run = ++liveTaskRun.current;
-    setLiveSuggestions(emptySession('loading'));
+    updateLiveSuggestions(emptySession('loading'));
     setTaskModelPercent(null);
     const unsubscribe = taskModel.onProgress(({ loaded, total }) =>
       setTaskModelPercent(
@@ -497,7 +515,7 @@ export function RecordingWorkspace({ api, preview }: Props) {
         (backend) => {
           // Stopped or cancelled while the model was loading.
           if (!mounted.current || liveTaskRun.current !== run) return;
-          setLiveSuggestions(
+          updateLiveSuggestions(
             (previous) =>
               previous && {
                 ...previous,
@@ -509,7 +527,7 @@ export function RecordingWorkspace({ api, preview }: Props) {
             return;
           }
           const extractor = new TaskExtractor(taskModel.generate, (found) =>
-            setLiveSuggestions(
+            updateLiveSuggestions(
               (previous) => previous && withFound(previous, found, day),
             ),
           );
@@ -518,7 +536,7 @@ export function RecordingWorkspace({ api, preview }: Props) {
           for (const text of heard) forward(text);
         },
         () =>
-          setLiveSuggestions(
+          updateLiveSuggestions(
             (previous) => previous && { ...previous, phase: 'unavailable' },
           ),
       )
@@ -597,7 +615,7 @@ export function RecordingWorkspace({ api, preview }: Props) {
     captionerRef.current?.cancel();
     captionerRef.current = null;
     stopLiveTasks();
-    setLiveSuggestions(null);
+    updateLiveSuggestions(null);
     setCaptions(null);
     setCapture(null);
     setElapsed(0);
@@ -836,7 +854,7 @@ export function RecordingWorkspace({ api, preview }: Props) {
   const addSuggestion = (id: string) =>
     perform(async () => {
       if (mode === 'recording' || !selected) {
-        setLiveSuggestions((previous) => {
+        updateLiveSuggestions((previous) => {
           const item = previous?.items.find((entry) => entry.id === id);
           return previous && item
             ? {
@@ -879,7 +897,7 @@ export function RecordingWorkspace({ api, preview }: Props) {
 
   const dismissSuggestion = (id: string) => {
     if (mode === 'recording' || !selected) {
-      setLiveSuggestions((previous) => previous && dismissed(previous, id));
+      updateLiveSuggestions((previous) => previous && dismissed(previous, id));
       return;
     }
     setSuggestions((previous) => ({
