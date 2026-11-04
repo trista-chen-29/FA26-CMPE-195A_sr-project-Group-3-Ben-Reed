@@ -55,6 +55,7 @@ import { filterSegments } from '../transcription/hallucination';
 import { LiveCaptioner, type LiveState } from '../transcription/live';
 import {
   activateWhisperModel,
+  releaseWhisperModel,
   type WhisperModelClient,
 } from '../transcription/model-controller';
 import { splitSentences, type Candidate } from '../tasks/extract';
@@ -181,6 +182,8 @@ export function RecordingWorkspace({
   // Recordings whose transcript pass hasn't saved yet.
   const finalizing = useRef(new Set<string>());
   const liveTaskRun = useRef(0);
+  const taskModelUsers = useRef(0);
+  const releaseLiveTasks = useRef<(() => void) | null>(null);
   const clipUrls = useRef<string[]>([]);
   const deviceLost = useRef<() => void>(() => {});
   const uploadFailed = useRef<(error: AudioUploadError) => void>(() => {});
@@ -500,6 +503,7 @@ export function RecordingWorkspace({
       if (afterStop) setError(afterStop);
       // Live suggestions carry over to the recording they came from. The pass
       // after Stop covers anything the live extractor hadn't reached.
+      const releaseAfterPass = holdTaskModel();
       stopLiveTasks();
       const session = liveSuggestionsRef.current ?? emptySession('idle');
       suggestionsRef.current = {
@@ -509,7 +513,9 @@ export function RecordingWorkspace({
       setSuggestions(suggestionsRef.current);
       updateLiveSuggestions(null);
       const whisper = activeWhisper.current;
-      if (whisper) void transcribe(recording, liveText, whisper);
+      if (whisper)
+        void transcribe(recording, liveText, whisper).finally(releaseAfterPass);
+      else releaseAfterPass();
     });
   deviceLost.current = () =>
     void stop(new MicrophoneError('device-lost').message);
@@ -520,14 +526,28 @@ export function RecordingWorkspace({
     setError(`The recording could not be saved. ${failure.message}`);
   };
 
+  // The model holds gigabytes, so it is freed as soon as nothing needs it.
+  const holdTaskModel = () => {
+    taskModelUsers.current++;
+    let held = true;
+    return () => {
+      if (!held) return;
+      held = false;
+      if (--taskModelUsers.current === 0) getTaskModelClient().release();
+    };
+  };
+
   const stopLiveTasks = () => {
     liveTaskRun.current++;
     liveExtractor.current?.cancel();
     liveExtractor.current = null;
+    releaseLiveTasks.current?.();
+    releaseLiveTasks.current = null;
   };
 
-  // Detected tasks while recording. Only on a GPU: on the CPU the model would
-  // compete with captions, so those machines wait for the pass after Stop.
+  // Detected tasks while recording, only where the device can spare it. Elsewhere
+  // the files still download now, but the model starts only for the pass after
+  // Stop, so it takes no memory while recording.
   const startLiveTasks = (startedAt: number) => {
     const taskModel = getTaskModelClient();
     const day = recordingDay(
@@ -539,6 +559,7 @@ export function RecordingWorkspace({
       heard.push(text);
     };
     const run = ++liveTaskRun.current;
+    releaseLiveTasks.current = holdTaskModel();
     updateLiveSuggestions(emptySession('loading'));
     setTaskModelPercent(null);
     const unsubscribe = taskModel.onProgress(({ loaded, total }) =>
@@ -547,19 +568,24 @@ export function RecordingWorkspace({
       ),
     );
     void taskModel
-      .load()
+      .prepare()
+      .then(async (live) => {
+        if (live && mounted.current && liveTaskRun.current === run)
+          await taskModel.load();
+        return live;
+      })
       .then(
-        (backend) => {
+        (live) => {
           // Stopped or cancelled while the model was loading.
           if (!mounted.current || liveTaskRun.current !== run) return;
           updateLiveSuggestions(
             (previous) =>
               previous && {
                 ...previous,
-                phase: backend === 'webgpu' ? 'listening' : 'waiting',
+                phase: live ? 'listening' : 'waiting',
               },
           );
-          if (backend !== 'webgpu') {
+          if (!live) {
             forward = () => {};
             return;
           }
@@ -572,10 +598,13 @@ export function RecordingWorkspace({
           forward = (text) => extractor.push(text);
           for (const text of heard) forward(text);
         },
-        () =>
+        () => {
+          // Closing the model rejects what was waiting on it.
+          if (liveTaskRun.current !== run) return;
           updateLiveSuggestions(
             (previous) => previous && { ...previous, phase: 'unavailable' },
-          ),
+          );
+        },
       )
       .finally(unsubscribe);
     return (text: string) => forward(text);
@@ -866,6 +895,15 @@ export function RecordingWorkspace({
   // live suggestions, unless this pass failed.
   const findTasks = async (recording: Recording, spoken: string[]) => {
     const taskModel = getTaskModelClient();
+    const release = holdTaskModel();
+    // On an 8 GB laptop the task model only fits once Whisper has let go. Whisper
+    // reloads from its cache at the next recording.
+    if (
+      !captureRef.current &&
+      !releaseLiveTasks.current &&
+      !transcriptionActive.current
+    )
+      await releaseWhisperModel();
     setPhase(recording.id, 'finding');
     const day = recordingDay(recording.startedAt, recording.timeZone);
     let found: Candidate[] | null = null;
@@ -886,6 +924,7 @@ export function RecordingWorkspace({
     } catch {
       found = null;
     }
+    release();
     if (!mounted.current) return;
     setSuggestions((previous) => {
       const session = previous[recording.id] ?? emptySession('idle');

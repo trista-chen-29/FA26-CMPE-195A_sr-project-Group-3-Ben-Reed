@@ -8,6 +8,15 @@ import {
 } from './extract';
 
 describe('mayMentionTask', () => {
+  it('ignores everyday words unless they could be a date', () => {
+    expect(mayMentionTask('What do you think happens next?')).toBe(false);
+    expect(mayMentionTask('It may help to draw this.')).toBe(false);
+    expect(mayMentionTask('The armies march north.')).toBe(false);
+    expect(mayMentionTask('Quiz results come out May 3.')).toBe(true);
+    expect(mayMentionTask('It is on March fifth.')).toBe(true);
+    expect(mayMentionTask('The essay is do next Friday.')).toBe(true);
+  });
+
   it('passes likely task language', () => {
     expect(mayMentionTask('The mid term is on Wednes day.')).toBe(true);
     expect(mayMentionTask('Please read chapter 3.')).toBe(true);
@@ -46,6 +55,21 @@ describe('buildMessages', () => {
 });
 
 describe('parseCandidates', () => {
+  it('reads titles and leaves the due phrase to the text', () => {
+    expect(parseCandidates('{"tasks":["Quiz"," ","Essay 2"]}')).toEqual([
+      { title: 'Quiz', due: null },
+      { title: 'Essay 2', due: null },
+    ]);
+  });
+
+  it('keeps good items beside a stray one', () => {
+    expect(
+      parseCandidates(
+        '{"tasks":[{"title":"Read chapter 12"},{"due":"Friday"}]}',
+      ),
+    ).toEqual([{ title: 'Read chapter 12', due: null }]);
+  });
+
   it('reads tasks and normalizes an empty due', () => {
     expect(
       parseCandidates(
@@ -61,7 +85,6 @@ describe('parseCandidates', () => {
   it.each([
     ['prose', 'There are no tasks here.'],
     ['broken JSON', '{"tasks":[{"title":'],
-    ['the wrong shape', '{"tasks":["read chapter 3"]}'],
     ['an empty title', '{"tasks":[{"title":" ","due":null}]}'],
   ])('returns nothing for %s', (_label, raw) => {
     expect(parseCandidates(raw)).toEqual([]);

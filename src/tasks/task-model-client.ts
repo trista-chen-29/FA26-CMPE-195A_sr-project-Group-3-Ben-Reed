@@ -1,5 +1,5 @@
-// Renderer-side handle on the task model worker, created on first use and kept
-// so the model stays loaded between recordings.
+// Renderer-side handle on the task model worker. The model holds gigabytes while
+// it is loaded, so the worker lives only as long as the workspace needs it.
 import type { ChatMessage, Generate } from './extract';
 import type {
   FromTaskWorker,
@@ -18,15 +18,26 @@ const createWorker = (): WorkerLike =>
     type: 'module',
   });
 
+type Deferred<T> = {
+  promise: Promise<T>;
+  resolve: (value: T) => void;
+  reject: (error: Error) => void;
+};
+
+function deferred<T>(): Deferred<T> {
+  let resolve!: (value: T) => void;
+  let reject!: (error: Error) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
 export class TaskModelClient {
   private worker: WorkerLike | undefined;
-  private loading:
-    | {
-        promise: Promise<TaskBackend>;
-        resolve: (backend: TaskBackend) => void;
-        reject: (error: Error) => void;
-      }
-    | undefined;
+  private preparing: Deferred<boolean> | undefined;
+  private loading: Deferred<TaskBackend> | undefined;
   private pending = new Map<
     number,
     { resolve: (text: string) => void; reject: (error: Error) => void }
@@ -41,24 +52,39 @@ export class TaskModelClient {
     return () => this.listeners.delete(listener);
   }
 
-  // Downloads (first run) and starts the model. Concurrent calls share one
-  // attempt; after a failure the next call retries.
-  load(): Promise<TaskBackend> {
-    if (this.loading) return this.loading.promise;
-    let resolve!: (backend: TaskBackend) => void;
-    let reject!: (error: Error) => void;
-    const promise = new Promise<TaskBackend>((res, rej) => {
-      resolve = res;
-      reject = rej;
-    });
-    this.loading = { promise, resolve, reject };
+  // Downloads the model files (first run) without starting the model, and says
+  // whether this device may run it during a recording. After a failure the next
+  // call retries.
+  prepare(): Promise<boolean> {
+    if (this.preparing) return this.preparing.promise;
+    this.preparing = deferred();
+    const { promise } = this.preparing;
     try {
-      this.send({ type: 'load' });
+      this.send({ type: 'prepare' });
     } catch {
       // Task suggestions must never get in the way of recording.
       this.crash();
     }
     return promise;
+  }
+
+  // Starts the model. Concurrent calls share one attempt; after a failure the
+  // next call retries.
+  load(): Promise<TaskBackend> {
+    if (this.loading) return this.loading.promise;
+    this.loading = deferred();
+    const { promise } = this.loading;
+    try {
+      this.send({ type: 'load' });
+    } catch {
+      this.crash();
+    }
+    return promise;
+  }
+
+  // Frees everything the model holds. The next call starts a new worker.
+  release() {
+    this.stop(new Error('The task model was closed.'));
   }
 
   generate: Generate = (messages: ChatMessage[]) =>
@@ -89,6 +115,15 @@ export class TaskModelClient {
       case 'progress':
         for (const listener of this.listeners) listener(message);
         return;
+      case 'prepared':
+        this.preparing?.resolve(message.live);
+        return;
+      case 'prepare-failed':
+        this.preparing?.reject(
+          new Error('The task model could not be loaded.'),
+        );
+        this.preparing = undefined;
+        return;
       case 'loaded':
         this.loading?.resolve(message.backend);
         return;
@@ -107,9 +142,14 @@ export class TaskModelClient {
   }
 
   private crash() {
-    const error = new Error('The task model stopped unexpectedly.');
+    this.stop(new Error('The task model stopped unexpectedly.'));
+  }
+
+  private stop(error: Error) {
     this.worker?.terminate();
     this.worker = undefined;
+    this.preparing?.reject(error);
+    this.preparing = undefined;
     this.loading?.reject(error);
     this.loading = undefined;
     for (const request of this.pending.values()) request.reject(error);

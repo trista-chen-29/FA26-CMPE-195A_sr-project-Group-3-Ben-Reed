@@ -75,6 +75,17 @@ export class WhisperModelController {
     });
   }
 
+  // Frees an idle model's memory. The next activate() starts a fresh client,
+  // which reloads from the cache.
+  release(): Promise<void> {
+    return this.exclusive(async () => {
+      const idle = this.active;
+      if (!idle?.isIdle) return;
+      this.active = undefined;
+      await idle.dispose();
+    });
+  }
+
   private async load(
     client: WhisperModelClient,
     onProgress: ((progress: LoadProgress) => void) | undefined,
@@ -106,3 +117,5 @@ export const activateWhisperModel = (
   model: TranscriptionModelId,
   options?: ActivateModelOptions,
 ) => shared.activate(model, options);
+
+export const releaseWhisperModel = () => shared.release();

@@ -53,17 +53,23 @@ vi.mock('../audio/decode', () => ({
 const whisper = vi.hoisted(() => ({
   transcribe: vi.fn(),
   load: vi.fn(),
+  dispose: vi.fn(),
   onProgress: vi.fn(),
   listeners: new Set<(progress: { loaded: number; total: number }) => void>(),
 }));
 const modelController = vi.hoisted(() => ({
   activate: vi.fn(),
+  // The real controller frees only an idle model; these tests release when idle.
+  release: vi.fn(() => whisper.dispose()),
 }));
 vi.mock('../transcription/model-controller', () => ({
   activateWhisperModel: modelController.activate,
+  releaseWhisperModel: modelController.release,
 }));
 const taskModel = vi.hoisted(() => ({
+  prepare: vi.fn(),
   load: vi.fn(),
+  release: vi.fn(),
   generate: vi.fn(),
   onProgress: vi.fn(),
 }));
@@ -107,12 +113,15 @@ beforeEach(() => {
   whisper.transcribe
     .mockReset()
     .mockResolvedValue(whisperResult('Hello class.'));
+  whisper.dispose.mockReset();
   whisper.load.mockReset().mockResolvedValue({
     backend: 'webgpu',
     encoder: 'fp16',
     decoder: 'webgpu',
   });
+  taskModel.prepare.mockReset().mockResolvedValue(true);
   taskModel.load.mockReset().mockResolvedValue('webgpu');
+  taskModel.release.mockReset();
   taskModel.generate.mockReset().mockResolvedValue(taskReply());
   taskModel.onProgress.mockReset().mockReturnValue(() => {});
   whisper.listeners.clear();
@@ -1484,8 +1493,8 @@ describe('task suggestions', () => {
     expect(screen.queryByRole('button', { name: 'Add Quiz' })).toBeNull();
   });
 
-  it('waits until after Stop on a device without a usable GPU', async () => {
-    taskModel.load.mockResolvedValue('wasm');
+  it('waits until after Stop on a device that cannot run the model live', async () => {
+    taskModel.prepare.mockResolvedValue(false);
     whisper.transcribe.mockResolvedValue(
       whisperResult('The essay is due Monday.'),
     );
@@ -1494,10 +1503,95 @@ describe('task suggestions', () => {
     await screen.findByText(/after you stop on this device/);
     await speakAndPause();
     expect(taskModel.generate).not.toHaveBeenCalled();
+    expect(taskModel.load).not.toHaveBeenCalled();
     stopRecording();
     expect(
       await screen.findByRole('button', { name: 'Add Essay' }),
     ).toBeTruthy();
+    expect(taskModel.load).toHaveBeenCalledOnce();
+  });
+
+  it('frees the task model once the pass after Stop finishes', async () => {
+    whisper.transcribe.mockResolvedValue(
+      whisperResult('The essay is due Monday.'),
+    );
+    taskModel.generate.mockResolvedValue(taskReply({ title: 'Essay' }));
+    await recording();
+    await screen.findByText(/Listening for assignments/);
+    expect(taskModel.release).not.toHaveBeenCalled();
+    stopRecording();
+    await screen.findByRole('button', { name: 'Add Essay' });
+    await waitFor(() => expect(taskModel.release).toHaveBeenCalledOnce());
+  });
+
+  it('frees Whisper before the task model starts for the pass', async () => {
+    whisper.transcribe.mockResolvedValue(
+      whisperResult('The essay is due Monday.'),
+    );
+    taskModel.prepare.mockResolvedValue(false);
+    taskModel.generate.mockResolvedValue(taskReply({ title: 'Essay' }));
+    await recording();
+    await screen.findByText(/after you stop on this device/);
+    expect(whisper.dispose).not.toHaveBeenCalled();
+    stopRecording();
+    await screen.findByRole('button', { name: 'Add Essay' });
+    expect(whisper.dispose).toHaveBeenCalledOnce();
+    expect(whisper.dispose.mock.invocationCallOrder[0]).toBeLessThan(
+      taskModel.load.mock.invocationCallOrder[0],
+    );
+  });
+
+  it('keeps the task model when a new recording starts during the pass', async () => {
+    let finishPass!: (reply: string) => void;
+    whisper.transcribe.mockResolvedValue(
+      whisperResult('The essay is due Monday.'),
+    );
+    taskModel.generate.mockReturnValue(
+      new Promise((resolve) => {
+        finishPass = resolve;
+      }),
+    );
+    await recording();
+    await screen.findByText(/Listening for assignments/);
+    stopRecording();
+    await screen.findByText(/Finding tasks/);
+    expect(whisper.dispose).toHaveBeenCalledOnce();
+    fireEvent.click(await screen.findByRole('button', { name: 'New lecture' }));
+    await screen.findByRole('button', { name: 'Start recording' });
+    await startRecording();
+    await screen.findByText('Recording — microphone in use');
+    await screen.findByText(/Listening for assignments/);
+    finishPass(taskReply({ title: 'Essay' }));
+    await waitFor(() => expect(whisper.load).toHaveBeenCalledTimes(2));
+    expect(taskModel.release).not.toHaveBeenCalled();
+    expect(whisper.dispose).toHaveBeenCalledOnce();
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel recording' }));
+    await waitFor(() => expect(taskModel.release).toHaveBeenCalledOnce());
+  });
+
+  it('keeps the task model for the pass when transcription is still running', async () => {
+    let finishTranscribing!: (result: unknown) => void;
+    whisper.transcribe.mockReturnValue(
+      new Promise((resolve) => {
+        finishTranscribing = resolve;
+      }),
+    );
+    taskModel.generate.mockResolvedValue(taskReply({ title: 'Essay' }));
+    await recording();
+    await screen.findByText(/Listening for assignments/);
+    stopRecording();
+    await waitFor(() => expect(whisper.transcribe).toHaveBeenCalled());
+    expect(taskModel.release).not.toHaveBeenCalled();
+    finishTranscribing(whisperResult('The essay is due Monday.'));
+    await screen.findByRole('button', { name: 'Add Essay' });
+    await waitFor(() => expect(taskModel.release).toHaveBeenCalledOnce());
+  });
+
+  it('frees the task model when a recording is cancelled', async () => {
+    await recording();
+    await screen.findByText(/Listening for assignments/);
+    fireEvent.click(screen.getByRole('button', { name: /Cancel recording/ }));
+    await waitFor(() => expect(taskModel.release).toHaveBeenCalledOnce());
   });
 
   it('finds tasks after Stop with live captions off', async () => {
@@ -1506,6 +1600,7 @@ describe('task suggestions', () => {
     );
     taskModel.generate.mockResolvedValue(taskReply({ title: 'Essay' }));
     await recording({ liveTranscript: false });
+    expect(taskModel.prepare).not.toHaveBeenCalled();
     expect(taskModel.load).not.toHaveBeenCalled();
     stopRecording();
     expect(
@@ -1532,6 +1627,7 @@ describe('task suggestions', () => {
   });
 
   it('keeps recording and transcribing when the task model cannot load', async () => {
+    taskModel.prepare.mockRejectedValue(new Error('offline'));
     taskModel.load.mockRejectedValue(new Error('offline'));
     whisper.transcribe.mockResolvedValue(whisperResult('Hello class.'));
     await recording();

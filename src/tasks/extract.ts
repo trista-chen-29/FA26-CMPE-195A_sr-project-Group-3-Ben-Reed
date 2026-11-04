@@ -12,15 +12,26 @@ export type ChatMessage = {
 export type Generate = (messages: ChatMessage[]) => Promise<string>;
 export type Candidate = { title: string; due: string | null };
 
-const taskWords =
-  /\b(due|do|deadline|home\s?works?|assignments?|p\s?-?sets?|problem sets?|quiz(zes)?|exams?|mid\s?terms?|finals?|tests?|projects?|proposals?|reports?|essays?|papers?|labs?|presentations?|slides|modules?|surveys?|worksheets?|read|reading|pages?|chapters?|stud(y|ying)|review|notes|submit|turn(ed)? in|hand in|bring|finish|complete|sign up|monday|tuesday|wednes\s?day|thursday|friday|saturday|sunday|tomorrow|tonight|next (week|class|time)|january|february|march|april|may|june|july|august|september|october|november|december)\b/i;
+// `do`, `may` and `march` are everyday words, so they count only where they could
+// be a date, or Whisper's spelling of "due". Every other word that fires during
+// ordinary teaching is kept, since it can be the only sign of a task.
+const dateNumber =
+  '\\d|first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|eleventh|twelfth|thirteenth|fourteenth|fifteenth|sixteenth|seventeenth|eighteenth|nineteenth|twentieth|twenty|thirtieth|thirty';
+const weekday = 'monday|tuesday|wednes\\s?day|thursday|friday|saturday|sunday';
+const taskWords = new RegExp(
+  `\\b(due|do (next|this|on|by|tomorrow|tonight|${weekday})|deadline|home\\s?works?|assignments?|p\\s?-?sets?|problem sets?|quiz(zes)?|exams?|mid\\s?terms?|finals?|tests?|projects?|proposals?|reports?|essays?|papers?|labs?|presentations?|slides|modules?|surveys?|worksheets?|read|reading|pages?|chapters?|stud(y|ying)|review|notes|submit|turn(ed)? in|hand in|bring|finish|complete|sign up|${weekday}|tomorrow|tonight|next (week|class|time)|january|february|march (${dateNumber})|april|may (${dateNumber})|june|july|august|september|october|november|december)\\b`,
+  'i',
+);
 
 export const mayMentionTask = (text: string) => taskWords.test(text);
 
-const system = `You find to-dos in a lecture transcript. Report a task only when the speaker tells the students in this class to do or attend something: an assignment, reading, studying, quiz, exam or project. Never report explanations, worked examples, anecdotes, hypotheticals, past events, cancelled work, other people's plans or topics for future lectures. If the speaker changes a date, use the new one. Answer with JSON only: {"tasks":[{"title":"short title using the speaker's words","due":"date or time exactly as spoken, or null"}]}. Use {"tasks":[]} if there are none.`;
+// Titles only: each reply token costs far more than the prompt, and the due phrase
+// comes from the text anyway.
+const system = `You find to-dos in a lecture transcript. Report a task only when the speaker tells the students in this class to do or attend something: an assignment, reading, studying, quiz, exam or project. Never report explanations, worked examples, anecdotes, hypotheticals, past events, cancelled work, other people's plans or topics for future lectures. Answer with JSON only: {"tasks":["short title using the speaker's words"]}. Use {"tasks":[]} if there are none.`;
 
 // Deliberately unlike real course material, and checked by groundCandidate so
-// that a copied example can't become a task.
+// that a copied example can't become a task. Scores move a lot with this list, so
+// change it only with a run against the fixtures.
 const examples: [string, string][] = [
   ['In my day people dreaded the oral exam every Friday.', '{"tasks":[]}'],
   [
@@ -37,15 +48,20 @@ const examples: [string, string][] = [
   ],
   [
     'For Friday, skim unit six, and lab two is due next Wednesday at nine.',
-    '{"tasks":[{"title":"Skim unit 6","due":"Friday"},{"title":"Lab 2","due":"next Wednesday at nine"}]}',
-  ],
-  [
-    'The poster is due March 3rd. Sorry, make that March 10th.',
-    '{"tasks":[{"title":"Poster","due":"March 10th"}]}',
+    '{"tasks":["Skim unit 6","Lab 2"]}',
   ],
   [
     "Vectors add tip to tail. Oh, and the unit test is Monday, it's on this.",
-    '{"tasks":[{"title":"Unit test","due":"Monday"}]}',
+    '{"tasks":["Unit test"]}',
+  ],
+  ['Quick reminder, essay two is due Friday.', '{"tasks":["Essay 2"]}'],
+  [
+    'Your budget sheet for the bake sale needs to be turned in by Sunday, on the club page.',
+    '{"tasks":["Budget sheet"]}',
+  ],
+  [
+    'Everyone has to attend the guest talk tomorrow at noon, and jot down one question.',
+    '{"tasks":["Attend guest talk"]}',
   ],
 ];
 
@@ -75,15 +91,14 @@ export function buildMessages(text: string): ChatMessage[] {
   return messages;
 }
 
-const Output = z.object({
-  tasks: z.array(
-    z.object({
-      title: z.string().trim().min(1).max(200),
-      due: z.string().nullish(),
-    }),
-  ),
-});
+const Title = z.string().trim().min(1).max(200);
+const Item = z.union([
+  Title.transform((title) => ({ title, due: undefined })),
+  z.object({ title: Title, due: z.string().nullish() }),
+]);
+const Output = z.object({ tasks: z.array(z.unknown()) });
 
+// Keeps whatever is usable: the model sometimes adds a stray item beside good ones.
 export function parseCandidates(raw: string): Candidate[] {
   const text = raw.replace(/<think>[\s\S]*?<\/think>/g, '');
   const start = text.indexOf('{');
@@ -92,10 +107,12 @@ export function parseCandidates(raw: string): Candidate[] {
   try {
     const parsed = Output.safeParse(JSON.parse(text.slice(start, end + 1)));
     if (!parsed.success) return [];
-    return parsed.data.tasks.map(({ title, due }) => {
-      const spoken = due?.trim() ?? '';
+    return parsed.data.tasks.flatMap((item) => {
+      const task = Item.safeParse(item);
+      if (!task.success) return [];
+      const spoken = task.data.due?.trim() ?? '';
       return {
-        title,
+        title: task.data.title,
         due: !spoken || /^(null|none|n\/a)$/i.test(spoken) ? null : spoken,
       };
     });

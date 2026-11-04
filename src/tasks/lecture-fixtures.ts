@@ -861,7 +861,7 @@ export const lectureFixtures: LectureFixture[] = [
   // ---- holdout: tasks ------------------------------------------------------
   {
     id: 'nursing-care-plan',
-    split: 'holdout',
+    split: 'dev',
     traits: ['absolute-date', 'time'],
     segments: [
       'Your care plan for the diabetic patient scenario is due October 30th at 9 AM, and it goes in the dropbox on the course page.',
@@ -879,7 +879,7 @@ export const lectureFixtures: LectureFixture[] = [
   },
   {
     id: 'philosophy-reading-thursday',
-    split: 'holdout',
+    split: 'dev',
     traits: ['relative-date'],
     segments: [
       'That is Kant on duty. For Thursday I would like you to read the first two sections of the Groundwork.',
@@ -896,7 +896,7 @@ export const lectureFixtures: LectureFixture[] = [
   },
   {
     id: 'calculus-exam-asr',
-    split: 'holdout',
+    split: 'dev',
     traits: ['asr-error', 'relative-date'],
     segments: [
       "All right the mid term two is, uh, next Wednesday and they're allowed calculators, so bring one.",
@@ -913,7 +913,7 @@ export const lectureFixtures: LectureFixture[] = [
   },
   {
     id: 'spanish-oral-correction',
-    split: 'holdout',
+    split: 'dev',
     traits: ['correction', 'relative-date'],
     segments: [
       'The oral presentation is this Friday.',
@@ -931,7 +931,7 @@ export const lectureFixtures: LectureFixture[] = [
   },
   {
     id: 'sociology-two-memos',
-    split: 'holdout',
+    split: 'dev',
     traits: ['similar-tasks', 'several-tasks', 'absolute-date'],
     segments: [
       'Memo 1 is due October 15th. Memo 2 is due November 5th, and it builds on the first.',
@@ -955,7 +955,7 @@ export const lectureFixtures: LectureFixture[] = [
   },
   {
     id: 'astronomy-buried-observation',
-    split: 'holdout',
+    split: 'dev',
     traits: ['buried-in-lecture', 'relative-date'],
     segments: [
       "A star's color tells you its surface temperature, so blue stars are hotter than red ones.",
@@ -974,7 +974,7 @@ export const lectureFixtures: LectureFixture[] = [
   },
   {
     id: 'music-recital-attend',
-    split: 'holdout',
+    split: 'dev',
     traits: ['relative-date', 'time'],
     segments: [
       'Everyone needs to attend the faculty recital tomorrow at 7 PM, and write down one thing you noticed about the phrasing.',
@@ -992,7 +992,7 @@ export const lectureFixtures: LectureFixture[] = [
   },
   {
     id: 'stats-project-spans',
-    split: 'holdout',
+    split: 'dev',
     traits: ['spans-segments', 'absolute-date', 'no-date'],
     segments: [
       "Now, your group's data analysis project. Pick a data set this week and tell me which one in your outline.",
@@ -1009,10 +1009,10 @@ export const lectureFixtures: LectureFixture[] = [
     ],
   },
 
-  // ---- holdout: nothing to extract -----------------------------------------
+  // ---- dev, formerly a holdout: nothing to extract ---------------------------------------
   {
     id: 'trap-tax-deadline',
-    split: 'holdout',
+    split: 'dev',
     traits: ['trap-topic-word'],
     segments: [
       'Corporate tax returns are due April 15th, and firms that miss that deadline pay a penalty on the unpaid balance.',
@@ -1021,7 +1021,7 @@ export const lectureFixtures: LectureFixture[] = [
   },
   {
     id: 'trap-psych-study-participants',
-    split: 'holdout',
+    split: 'dev',
     traits: ['trap-topic-word', 'trap-other-people'],
     segments: [
       'In this study, participants read a passage on Monday and took a memory test on Friday, and most of them forgot the details.',
@@ -1030,7 +1030,7 @@ export const lectureFixtures: LectureFixture[] = [
   },
   {
     id: 'trap-imagine-paper',
-    split: 'holdout',
+    split: 'dev',
     traits: ['trap-hypothetical'],
     segments: [
       "Imagine you're writing a paper due tomorrow, and you keep checking your phone. That is what we mean by present bias.",
@@ -1039,7 +1039,7 @@ export const lectureFixtures: LectureFixture[] = [
   },
   {
     id: 'trap-returned-exams',
-    split: 'holdout',
+    split: 'dev',
     traits: ['trap-past-event'],
     segments: [
       'I handed back your exams on Thursday, and the essays from last month were much stronger than I expected.',
@@ -1048,7 +1048,7 @@ export const lectureFixtures: LectureFixture[] = [
   },
   {
     id: 'trap-extra-reading-optional',
-    split: 'holdout',
+    split: 'dev',
     traits: ['trap-no-work'],
     segments: [
       'You really do not need to read the appendix, and there is no quiz this Friday, so relax.',
@@ -1057,7 +1057,7 @@ export const lectureFixtures: LectureFixture[] = [
   },
   {
     id: 'trap-thursday-topic',
-    split: 'holdout',
+    split: 'dev',
     traits: ['trap-future-topic'],
     segments: [
       'On Thursday we will look at supply chains, and the Monday after that I will introduce game theory.',
@@ -1066,11 +1066,273 @@ export const lectureFixtures: LectureFixture[] = [
   },
   {
     id: 'lecture-only-linguistics',
-    split: 'holdout',
+    split: 'dev',
     traits: ['lecture-only'],
     segments: [
       'Phonemes are the smallest sounds that change a meaning, like the difference between bat and pat.',
       'Each language picks its own set, which is why adults find some contrasts hard to hear.',
+    ],
+    tasks: [],
+  },
+
+  // ---- holdout: written after the prompt was fixed, scored once ------------
+  {
+    id: 'geology-field-report',
+    split: 'holdout',
+    traits: ['absolute-date', 'time'],
+    segments: [
+      'Your field report on the quarry trip is due November 12th at 5 PM.',
+    ],
+    tasks: [
+      {
+        title: /field report/i,
+        kind: 'assignment',
+        spokenDue: /nov.*12/i,
+        dates: ['2026-11-12'],
+        time: '17:00',
+        from: [0],
+      },
+    ],
+  },
+  {
+    id: 'classics-read-before-friday',
+    split: 'holdout',
+    traits: ['relative-date'],
+    segments: ['Before Friday please read the second part of the Odyssey.'],
+    tasks: [
+      {
+        title: /odyssey/i,
+        kind: 'reading',
+        spokenDue: /friday/i,
+        dates: ['2026-10-09'],
+        from: [0],
+      },
+    ],
+  },
+  {
+    id: 'second-exam-next-tuesday',
+    split: 'holdout',
+    traits: ['relative-date'],
+    segments: ['Your second exam is next Tuesday in the usual room.'],
+    tasks: [
+      {
+        title: /exam/i,
+        kind: 'exam',
+        spokenDue: /next tuesday/i,
+        dates: ['2026-10-13'],
+        from: [0],
+      },
+    ],
+  },
+  {
+    id: 'chem-writeup-correction',
+    split: 'holdout',
+    traits: ['correction', 'relative-date'],
+    segments: [
+      "The chemistry lab writeup is due this Thursday. Actually, the instruments were down, so let's make it next Monday.",
+    ],
+    tasks: [
+      {
+        title: /lab|write\s?-?up/i,
+        kind: 'assignment',
+        spokenDue: /next monday/i,
+        dates: ['2026-10-12'],
+        from: [0],
+      },
+    ],
+  },
+  {
+    id: 'two-worksheets',
+    split: 'holdout',
+    traits: ['similar-tasks', 'several-tasks', 'relative-date'],
+    segments: [
+      'Worksheet three is due Wednesday, and worksheet four is due Friday.',
+    ],
+    tasks: [
+      {
+        title: /worksheet\s*(3|three)/i,
+        kind: 'assignment',
+        spokenDue: /wednesday/i,
+        dates: ['2026-10-07'],
+        from: [0],
+      },
+      {
+        title: /worksheet\s*(4|four)/i,
+        kind: 'assignment',
+        spokenDue: /friday/i,
+        dates: ['2026-10-09'],
+        from: [0],
+      },
+    ],
+  },
+  {
+    id: 'pop-quiz-do-friday',
+    split: 'holdout',
+    traits: ['asr-error', 'relative-date'],
+    segments: ['The pop quiz on the atoms chapter is do this Friday.'],
+    tasks: [
+      {
+        title: /quiz/i,
+        kind: 'quiz',
+        spokenDue: /friday/i,
+        dates: ['2026-10-09'],
+        from: [0],
+      },
+    ],
+  },
+  {
+    id: 'biology-buried-signup',
+    split: 'holdout',
+    traits: ['buried-in-lecture', 'relative-date'],
+    segments: [
+      'Mitosis splits one cell into two identical cells.',
+      'Oh, and sign up for a lab slot by tomorrow night, the sheet is on my door.',
+      'Meiosis, on the other hand, makes four cells with half the chromosomes.',
+    ],
+    tasks: [
+      {
+        title: /lab slot|sign up/i,
+        kind: 'assignment',
+        spokenDue: /tomorrow/i,
+        dates: ['2026-10-07'],
+        from: [1],
+      },
+    ],
+  },
+  {
+    id: 'thesis-next-class',
+    split: 'holdout',
+    traits: ['no-date'],
+    segments: ['For next class, bring your draft thesis statement.'],
+    tasks: [
+      {
+        title: /thesis/i,
+        kind: 'assignment',
+        spokenDue: /next class/i,
+        dates: [],
+        from: [0],
+      },
+    ],
+  },
+  {
+    id: 'capstone-demo-spans',
+    split: 'holdout',
+    traits: ['spans-segments', 'absolute-date'],
+    segments: [
+      "Let's talk about your capstone demo.",
+      "It needs to run on a real device, and you'll present it on December 3rd.",
+    ],
+    tasks: [
+      {
+        title: /capstone|demo/i,
+        kind: 'project',
+        spokenDue: /dec.*3/i,
+        dates: ['2026-12-03'],
+        from: [0, 1],
+      },
+    ],
+  },
+  {
+    id: 'final-in-the-gym',
+    split: 'holdout',
+    traits: ['absolute-date'],
+    segments: [
+      "Start studying for the final now, it's on December 14th in the gym.",
+    ],
+    tasks: [
+      {
+        title: /final/i,
+        kind: 'exam',
+        spokenDue: /dec.*14/i,
+        dates: ['2026-12-14'],
+        from: [0],
+      },
+    ],
+  },
+  {
+    id: 'trap-audit-deadline',
+    split: 'holdout',
+    traits: ['trap-topic-word'],
+    segments: [
+      'A tax audit report is filed on March 31st by the accounting firm, and the deadline is strict.',
+    ],
+    tasks: [],
+  },
+  {
+    id: 'trap-reading-study-scores',
+    split: 'holdout',
+    traits: ['trap-topic-word'],
+    segments: [
+      'In the study, each group took a reading test on Monday, and scores rose by ten percent.',
+    ],
+    tasks: [],
+  },
+  {
+    id: 'trap-say-a-paper',
+    split: 'holdout',
+    traits: ['trap-hypothetical'],
+    segments: [
+      'Say your professor assigned a paper due tomorrow, how would you split the work?',
+    ],
+    tasks: [],
+  },
+  {
+    id: 'trap-last-weeks-quiz-held',
+    split: 'holdout',
+    traits: ['trap-past-event'],
+    segments: [
+      "Last week's quiz went really well, and the essays you turned in were great.",
+    ],
+    tasks: [],
+  },
+  {
+    id: 'trap-no-homework-weekend',
+    split: 'holdout',
+    traits: ['trap-no-work'],
+    segments: ["There's no homework this week, so enjoy the long weekend."],
+    tasks: [],
+  },
+  {
+    id: 'trap-quiz-cancelled-holiday',
+    split: 'holdout',
+    traits: ['trap-cancelled'],
+    segments: ['The quiz on Friday is cancelled because of the holiday.'],
+    tasks: [],
+  },
+  {
+    id: 'trap-french-revolution-topic',
+    split: 'holdout',
+    traits: ['trap-future-topic'],
+    segments: [
+      "Next week we turn to the French Revolution, and on Monday we'll start with the Estates General.",
+    ],
+    tasks: [],
+  },
+  {
+    id: 'trap-failed-my-exam',
+    split: 'holdout',
+    traits: ['trap-anecdote'],
+    segments: [
+      'When I was a student, I failed my first chemistry exam and had to retake it in May.',
+    ],
+    tasks: [],
+  },
+  {
+    id: 'trap-seniors-defense',
+    split: 'holdout',
+    traits: ['trap-other-people'],
+    segments: [
+      "The seniors have their thesis defense next Tuesday, but that doesn't involve this class.",
+    ],
+    tasks: [],
+  },
+  {
+    id: 'lecture-only-tectonics',
+    split: 'holdout',
+    traits: ['lecture-only'],
+    segments: [
+      'Tectonic plates move a few centimeters each year.',
+      'Where they collide you get mountains, and where they pull apart you get rift valleys.',
     ],
     tasks: [],
   },

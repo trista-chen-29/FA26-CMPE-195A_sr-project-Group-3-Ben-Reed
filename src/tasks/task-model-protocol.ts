@@ -8,28 +8,46 @@ export type TaskBackend = 'webgpu' | 'wasm';
 export type TaskModelProgress = { loaded: number; total: number };
 
 export type ToTaskWorker =
+  | { type: 'prepare' }
   | { type: 'load' }
   | { type: 'generate'; id: number; messages: ChatMessage[] };
 
 export type FromTaskWorker =
   | ({ type: 'progress' } & TaskModelProgress)
+  | { type: 'prepared'; live: boolean }
+  | { type: 'prepare-failed' }
   | { type: 'loaded'; backend: TaskBackend }
   | { type: 'load-failed' }
   | { type: 'generated'; id: number; text: string }
   | { type: 'generate-failed'; id: number };
 
-// Intel GPUs garble Whisper's WebGPU decoder in Electron, so they get WASM here
-// as well until someone has tested this model on one. q4f16 needs shader-f16.
-export function pickTaskBackend(
+export type TaskDevice = {
+  backend: TaskBackend;
+  // Whether the model may run during a recording.
+  live: boolean;
+  // Intel GPUs garble this model's output, as they do Whisper's decoder. Moving
+  // the Sigmoid nodes to the CPU gave correct replies on an Iris Xe, at a small
+  // cost in speed. It looks like a GPU race, so this is a workaround, not a fix.
+  cpuSigmoid: boolean;
+};
+
+// q4f16 needs shader-f16. Intel GPUs run only after Stop: on a laptop sharing its
+// memory with the GPU, the model and a recording shouldn't compete.
+export function pickTaskDevice(
   adapter: {
     isFallbackAdapter: boolean;
     features: ReadonlySet<string>;
     vendor: string;
   } | null,
-): TaskBackend {
-  if (!adapter || adapter.isFallbackAdapter) return 'wasm';
-  if (adapter.vendor.toLowerCase() === 'intel') return 'wasm';
-  return adapter.features.has('shader-f16') ? 'webgpu' : 'wasm';
+): TaskDevice {
+  if (
+    !adapter ||
+    adapter.isFallbackAdapter ||
+    !adapter.features.has('shader-f16')
+  )
+    return { backend: 'wasm', live: false, cpuSigmoid: false };
+  const intel = adapter.vendor.toLowerCase() === 'intel';
+  return { backend: 'webgpu', live: !intel, cpuSigmoid: intel };
 }
 
 // Like Whisper's loader: a GPU that reports shader-f16 can still fail to start

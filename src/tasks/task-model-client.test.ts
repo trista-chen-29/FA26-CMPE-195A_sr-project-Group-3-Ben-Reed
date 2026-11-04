@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { TaskModelClient } from './task-model-client';
 import {
   loadWithFallback,
-  pickTaskBackend,
+  pickTaskDevice,
   type FromTaskWorker,
   type ToTaskWorker,
 } from './task-model-protocol';
@@ -51,6 +51,43 @@ it('retries loading after a failure', async () => {
   expect(await retried).toBe('wasm');
 });
 
+it('prepares without loading, and shares one attempt', async () => {
+  const { client, workers } = setup();
+  const first = client.prepare();
+  const second = client.prepare();
+  expect(workers[0].sent).toEqual([{ type: 'prepare' }]);
+  workers[0].reply({ type: 'prepared', live: false });
+  expect(await first).toBe(false);
+  expect(await second).toBe(false);
+});
+
+it('retries preparing after a failure', async () => {
+  const { client, workers } = setup();
+  const failed = client.prepare();
+  workers[0].reply({ type: 'prepare-failed' });
+  await expect(failed).rejects.toThrow('could not be loaded');
+  const retried = client.prepare();
+  workers[0].reply({ type: 'prepared', live: true });
+  expect(await retried).toBe(true);
+});
+
+it('frees the worker on release and starts a new one when needed', async () => {
+  const { client, workers } = setup();
+  const pending = client.generate([]);
+  client.release();
+  await expect(pending).rejects.toThrow('closed');
+  expect(workers[0].terminate).toHaveBeenCalled();
+  void client.load();
+  expect(workers).toHaveLength(2);
+  expect(workers[1].sent).toEqual([{ type: 'load' }]);
+});
+
+it('does nothing when released with no worker', () => {
+  const { client, workers } = setup();
+  client.release();
+  expect(workers).toHaveLength(0);
+});
+
 it('rejects instead of throwing when the worker cannot be created', async () => {
   const client = new TaskModelClient(() => {
     throw new Error('No Worker here');
@@ -92,18 +129,27 @@ it('rejects everything and starts fresh after a crash', async () => {
   expect(workers).toHaveLength(2);
 });
 
-it('uses a GPU only when the model can run well on it', () => {
+it('picks where the model runs from the GPU', () => {
   const gpu = (
     vendor: string,
     features: string[],
     isFallbackAdapter = false,
   ) => ({ vendor, features: new Set(features), isFallbackAdapter });
-  expect(pickTaskBackend(gpu('amd', ['shader-f16']))).toBe('webgpu');
-  expect(pickTaskBackend(gpu('nvidia', ['shader-f16']))).toBe('webgpu');
-  expect(pickTaskBackend(gpu('amd', []))).toBe('wasm');
-  expect(pickTaskBackend(gpu('intel', ['shader-f16']))).toBe('wasm');
-  expect(pickTaskBackend(gpu('google', ['shader-f16'], true))).toBe('wasm');
-  expect(pickTaskBackend(null)).toBe('wasm');
+  const cpu = { backend: 'wasm', live: false, cpuSigmoid: false };
+  expect(pickTaskDevice(gpu('amd', ['shader-f16']))).toEqual({
+    backend: 'webgpu',
+    live: true,
+    cpuSigmoid: false,
+  });
+  expect(pickTaskDevice(gpu('Intel', ['shader-f16']))).toEqual({
+    backend: 'webgpu',
+    live: false,
+    cpuSigmoid: true,
+  });
+  expect(pickTaskDevice(gpu('amd', []))).toEqual(cpu);
+  expect(pickTaskDevice(gpu('intel', []))).toEqual(cpu);
+  expect(pickTaskDevice(gpu('google', ['shader-f16'], true))).toEqual(cpu);
+  expect(pickTaskDevice(null)).toEqual(cpu);
 });
 
 describe('loadWithFallback', () => {
