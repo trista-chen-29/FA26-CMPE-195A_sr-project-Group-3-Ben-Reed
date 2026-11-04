@@ -149,6 +149,8 @@ export function RecordingWorkspace({ api, preview }: Props) {
   >({});
   const [taskModelPercent, setTaskModelPercent] = useState<number | null>(null);
   const liveExtractor = useRef<TaskExtractor | null>(null);
+  // Recordings whose transcript pass hasn't saved yet.
+  const finalizing = useRef(new Set<string>());
   const liveTaskRun = useRef(0);
   const clipUrls = useRef<string[]>([]);
   const deviceLost = useRef<() => void>(() => {});
@@ -624,40 +626,61 @@ export function RecordingWorkspace({ api, preview }: Props) {
     return blob;
   };
 
-  // Saves with the revision the update is based on. A CONFLICT means the
-  // recording changed meanwhile: reload it and apply once more.
   useEffect(() => {
     suggestionsRef.current = suggestions;
   }, [suggestions]);
 
+  // Saves with the revision the update is based on. A CONFLICT means the
+  // recording changed meanwhile: reload it and apply once more. A patch that
+  // adds tasks is a function of the copy it applies to, so the retry adds to
+  // the fresh task list instead of overwriting it with a stale one. `saved`
+  // tells callers whether storage has it; on failure `recording` is only the
+  // local view.
   const save = async (
     recording: Recording,
-    patch: RecordingPatch,
-  ): Promise<Recording> => {
-    if (!client) return { ...recording, ...patch };
+    patch: RecordingPatch | ((base: Recording) => RecordingPatch),
+  ): Promise<{ recording: Recording; saved: boolean }> => {
+    const patchFor = (base: Recording) =>
+      typeof patch === 'function' ? patch(base) : patch;
+    if (!client)
+      return {
+        recording: { ...recording, ...patchFor(recording) },
+        saved: true,
+      };
     const attempt = (base: Recording) =>
       client.updateRecording({
         id: base.id,
         baseRevision: base.revision,
-        ...patch,
+        ...patchFor(base),
       });
     let result = await attempt(recording);
     if (!result.ok && result.error.code === 'CONFLICT') {
       const fresh = await client.getRecording(recording.id);
       if (fresh.ok) result = await attempt(fresh.value);
     }
-    if (result.ok) return result.value;
+    if (result.ok) return { recording: result.value, saved: true };
     if (mounted.current)
       setError(`Your changes could not be saved. ${result.error.message}`);
-    return { ...recording, ...patch };
+    // Unsaved tasks stay out of the list; callers keep them pending instead.
+    return {
+      recording: {
+        ...recording,
+        ...patchFor(recording),
+        tasks: recording.tasks,
+      },
+      saved: false,
+    };
   };
 
   // Runs in the background after Stop; the recording shows as processing
-  // until the worker answers. Tasks are not extracted yet (#8).
+  // until the worker answers, then tasks are suggested from the transcript.
   const transcribe = async (
     recording: Recording,
     liveText: Promise<string> = Promise.resolve(''),
   ) => {
+    // Until this pass has saved, an added task waits in `accepted` and is
+    // saved with the transcript (see addSuggestion).
+    finalizing.current.add(recording.id);
     const whisper = getWhisperClient();
     setTranscribing({ recordingId: recording.id, download: null });
     const unsubscribe = whisper.onProgress((download) =>
@@ -717,21 +740,26 @@ export function RecordingWorkspace({ api, preview }: Props) {
     } finally {
       unsubscribe();
     }
-    // Saved even if the workspace has closed, so the result is not lost.
+    // Saved even if the workspace has closed, so the result is not lost. Tasks
+    // added before or during a save go in with it; anything added while it was
+    // running goes in with the next, until none are left. A failed save leaves
+    // them in `accepted`, still shown as not saved, and the next Add retries.
     const added = acceptedFor(recording.id);
-    let saved = await save(
-      recording,
-      added.length
-        ? { ...patch, tasks: [...recording.tasks, ...added] }
-        : patch,
+    let { recording: saved, saved: ok } = await save(recording, (base) =>
+      added.length ? { ...patch, tasks: [...base.tasks, ...added] } : patch,
     );
-    // Anything added while that save was running goes in with a second one.
-    const late = acceptedFor(recording.id).filter(
-      (task) => !added.some(({ id }) => id === task.id),
-    );
-    if (late.length)
-      saved = await save(saved, { tasks: [...saved.tasks, ...late] });
-    clearAccepted(recording.id, [...added, ...late]);
+    if (ok) clearAccepted(recording.id, added);
+    let late = acceptedFor(recording.id);
+    while (ok && late.length) {
+      const batch = late;
+      ({ recording: saved, saved: ok } = await save(saved, (base) => ({
+        tasks: [...base.tasks, ...batch],
+      })));
+      if (ok) clearAccepted(recording.id, batch);
+      late = acceptedFor(recording.id);
+    }
+    // Synchronous with the last check above, so no Add lands in between.
+    finalizing.current.delete(recording.id);
     if (!mounted.current) return;
     setTranscribing(null);
     setCaptions((previous) =>
@@ -823,7 +851,9 @@ export function RecordingWorkspace({ api, preview }: Props) {
       const item = session?.items.find((entry) => entry.id === id);
       if (!session || !item) return;
       const next = dismissed(session, id);
-      if (selected.status !== 'ready') {
+      // Keyed on the pass, not on `selected.status`: the status a render sees
+      // can lag the pass, and a failed recording has no pass left to save it.
+      if (finalizing.current.has(selected.id)) {
         const held = { ...next, accepted: [...next.accepted, taskFrom(item)] };
         suggestionsRef.current = {
           ...suggestionsRef.current,
@@ -832,10 +862,18 @@ export function RecordingWorkspace({ api, preview }: Props) {
         setSuggestions((previous) => ({ ...previous, [selected.id]: held }));
         return;
       }
-      setSuggestions((previous) => ({ ...previous, [selected.id]: next }));
-      const saved = await save(selected, {
-        tasks: [...selected.tasks, taskFrom(item)],
-      });
+      // Tasks a failed save left pending go in with this one.
+      const pending = acceptedFor(selected.id);
+      const { recording: saved, saved: ok } = await save(selected, (base) => ({
+        tasks: [...base.tasks, ...pending, taskFrom(item)],
+      }));
+      // On failure the suggestion stays so the student can add it again.
+      if (!ok) return;
+      clearAccepted(selected.id, pending);
+      setSuggestions((previous) => ({
+        ...previous,
+        [selected.id]: dismissed(previous[selected.id], id),
+      }));
       if (mounted.current) replaceRecording(saved);
     });
 
@@ -853,7 +891,7 @@ export function RecordingWorkspace({ api, preview }: Props) {
   const retryTranscription = () =>
     perform(async () => {
       if (!selected || selected.status !== 'failed') return;
-      const recording = await save(selected, {
+      const { recording } = await save(selected, {
         status: 'processing',
         error: null,
       });
