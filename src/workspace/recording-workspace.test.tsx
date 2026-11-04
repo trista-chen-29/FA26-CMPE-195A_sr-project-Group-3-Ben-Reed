@@ -1334,7 +1334,7 @@ describe('task suggestions', () => {
     await api.setPreferences({ consentAccepted: true, ...preferences });
     render(<RecordingWorkspace api={api} preview={false} />);
     await screen.findByText('Recording consent accepted');
-    fireEvent.click(screen.getByRole('button', { name: 'Start recording' }));
+    await startRecording();
     await screen.findByText('Recording — microphone in use');
     return api;
   }
