@@ -830,8 +830,16 @@ export function RecordingWorkspace({ api, preview }: Props) {
     setPhase(recording.id, 'finding');
     const day = recordingDay(recording.startedAt, recording.timeZone);
     let found: Candidate[] | null = null;
+    // With live captions off, the first download starts here. Show it, or a
+    // ~570 MB download looks like a stuck "Finding tasks" on a slow network.
+    const unsubscribe = taskModel.onProgress(({ loaded, total }) => {
+      if (!mounted.current || total <= 0) return;
+      setTaskModelPercent(Math.floor((loaded / total) * 100));
+      setPhase(recording.id, loaded < total ? 'loading' : 'finding');
+    });
     try {
-      await taskModel.load();
+      await taskModel.load().finally(unsubscribe);
+      setPhase(recording.id, 'finding');
       const extractor = new TaskExtractor(taskModel.generate);
       for (const text of spoken) extractor.push(text);
       const tasks = await extractor.finish();
