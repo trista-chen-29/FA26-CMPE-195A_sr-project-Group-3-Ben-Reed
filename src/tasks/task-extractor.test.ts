@@ -94,3 +94,24 @@ it('stops on cancel and ignores later segments', async () => {
   expect(generate).not.toHaveBeenCalled();
   expect(onTasks).not.toHaveBeenCalled();
 });
+
+// Synthetic lecture: similar wording, but four different pieces of work (#8).
+it('keeps similar but distinct tasks apart across a lecture', async () => {
+  const proposals = [
+    reply({ title: 'Read chapter 1' }),
+    reply({ title: 'Read chapter 10' }),
+    reply({ title: 'Submit chapter 1 summary' }),
+    reply({ title: 'Read chapter 1' }),
+  ];
+  const generate = vi.fn<Generate>(async () => proposals.shift() ?? reply());
+  const extractor = new TaskExtractor(generate);
+  extractor.push('Read chapter 1 before Thursday.');
+  extractor.push('Then read chapter 10 for next week.');
+  extractor.push('Submit a chapter 1 summary on Friday.');
+  extractor.push('Again, read chapter 1 before Thursday.');
+  expect((await extractor.finish()).map(({ title }) => title)).toEqual([
+    'Read chapter 1',
+    'Read chapter 10',
+    'Submit chapter 1 summary',
+  ]);
+});
