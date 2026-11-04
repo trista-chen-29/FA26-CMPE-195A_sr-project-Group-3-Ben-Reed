@@ -49,7 +49,7 @@ const examples: [string, string][] = [
   ],
 ];
 
-const splitSentences = (text: string) => text.split(/(?<=[.!?])\s+/);
+export const splitSentences = (text: string) => text.split(/(?<=[.!?])\s+/);
 
 // The sentences likely to hold a task, plus the one before each for context.
 // Surrounding teaching makes the model miss tasks and invent others.

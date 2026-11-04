@@ -54,7 +54,7 @@ import {
 import { filterSegments } from '../transcription/hallucination';
 import { LiveCaptioner, type LiveState } from '../transcription/live';
 import { getWhisperClient } from '../transcription/whisper-client';
-import type { Candidate } from '../tasks/extract';
+import { splitSentences, type Candidate } from '../tasks/extract';
 import {
   dismissed,
   emptySession,
@@ -785,7 +785,13 @@ export function RecordingWorkspace({ api, preview }: Props) {
     );
     replaceRecording(saved);
     if (saved.status === 'ready' && saved.transcript)
-      void findTasks(saved, spoken.length ? spoken : [saved.transcript]);
+      // Without full-pass segments (the live-caption fallback, or text kept
+      // from earlier) the transcript is fed a sentence at a time. As one
+      // segment, a long lecture would become one prompt the model can't answer.
+      void findTasks(
+        saved,
+        spoken.length ? spoken : splitSentences(saved.transcript),
+      );
     else setPhase(saved.id, 'idle');
   };
 
