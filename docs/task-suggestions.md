@@ -33,17 +33,29 @@ transcripts never leave it.
 The model downloads alongside Whisper. It runs live only on WebGPU with
 `shader-f16`; Intel GPUs and CPU-only machines wait for the pass after Stop, so
 it can't slow captions there. Intel uses WASM because Whisper's WebGPU decoder
-is garbled on those GPUs and this model hasn't been tested on one.
+is garbled on those GPUs and this model hasn't been tested on one. If the GPU
+session can't start, loading falls back to WASM, except after a failed
+download. With live captions off, the first download happens after Stop and
+shows its progress in the tasks panel.
 
 After Stop the transcript is saved first, then the full transcript is scanned
 and replaces the live suggestions, unless that pass fails. Tasks already added
-or dismissed don't come back. That keeps a long lecture on a slow machine from
+or dismissed don't come back, though dismissing a vague title such as "Quiz"
+doesn't hide a more specific one such as "Quiz on recursion". Without full-pass
+segments (the live-caption fallback), the transcript is scanned a sentence at
+a time. That keeps a long lecture on a slow machine from
 sitting in "processing", but it does mean tasks aren't saved atomically with
 the transcript as #8 describes.
 
 A pass that recognizes nothing, such as a Retry on silent audio, keeps any
 transcript already saved for the recording and says so. A failed pass leaves
 the recording "failed" with its audio, so Retry can run again.
+
+A task added before the transcript is saved waits, marked as not saved yet,
+and goes in with that save. Tasks added during it go in with follow-up saves
+until none are left. If a save fails, they stay marked as not saved, out of
+the task list, and the next Add saves them too. A save that meets a newer
+revision adds to the fresh task list rather than replacing it.
 
 Suggestions live in memory until added, because `src/shared/contracts.ts` has no
 state for them. Closing the app discards any not yet added.
