@@ -1577,4 +1577,108 @@ describe('task suggestions', () => {
       ).toBeNull(),
     );
   });
+
+  it('saves a task added during the follow-up save too', async () => {
+    whisper.transcribe.mockResolvedValue(
+      whisperResult('The quiz is on Friday and the essay is due Monday.'),
+    );
+    taskModel.generate.mockResolvedValue(
+      taskReply({ title: 'Quiz' }, { title: 'Essay' }),
+    );
+    const api = await recording();
+    const realUpdate = api.updateRecording.bind(api);
+    const releases: (() => void)[] = [];
+    // Hold the transcript save and the first follow-up save.
+    const holdOnce = () =>
+      vi.spyOn(api, 'updateRecording').mockImplementationOnce(async (input) => {
+        await new Promise<void>((resolve) => releases.push(resolve));
+        return realUpdate(input);
+      });
+    holdOnce();
+    holdOnce();
+    await screen.findByText(/Listening for assignments/);
+    await speakAndPause();
+    await screen.findByRole('button', { name: 'Add Essay' });
+    stopRecording();
+    await waitFor(() => expect(releases).toHaveLength(1));
+    fireEvent.click(screen.getByRole('button', { name: 'Add Quiz' }));
+    await waitFor(() =>
+      expect(screen.queryByRole('button', { name: 'Add Quiz' })).toBeNull(),
+    );
+    await act(async () => releases[0]());
+    await waitFor(() => expect(releases).toHaveLength(2));
+    fireEvent.click(screen.getByRole('button', { name: 'Add Essay' }));
+    await waitFor(() =>
+      expect(screen.queryByRole('button', { name: 'Add Essay' })).toBeNull(),
+    );
+    await act(async () => releases[1]());
+
+    const [stored] = unwrap(await api.listRecordings());
+    await waitFor(async () =>
+      expect(
+        unwrap(await api.getRecording(stored.id))
+          .tasks.map((t) => t.title)
+          .sort(),
+      ).toEqual(['Essay', 'Quiz']),
+    );
+  });
+
+  it('keeps an added task pending when its save fails', async () => {
+    whisper.transcribe.mockResolvedValue(
+      whisperResult('The quiz is on Friday.'),
+    );
+    taskModel.generate.mockResolvedValue(taskReply({ title: 'Quiz' }));
+    const api = await recording();
+    await screen.findByText(/Listening for assignments/);
+    await speakAndPause();
+    fireEvent.click(await screen.findByRole('button', { name: 'Add Quiz' }));
+    await screen.findByText('Added, saved when the recording finishes');
+    vi.spyOn(api, 'updateRecording').mockResolvedValue(
+      fail('STORAGE_FAILED', 'Disk full'),
+    );
+    stopRecording();
+    expect((await screen.findByRole('alert')).textContent).toContain(
+      'Disk full',
+    );
+    const [stored] = unwrap(await api.listRecordings());
+    expect(unwrap(await api.getRecording(stored.id)).tasks).toEqual([]);
+    // Not shown as a saved task, since it isn't one.
+    expect(
+      screen.getByText('Added, saved when the recording finishes'),
+    ).toBeTruthy();
+    expect(screen.getByText('0 tasks')).toBeTruthy();
+  });
+
+  it('keeps tasks saved meanwhile when adding after a conflict', async () => {
+    whisper.transcribe.mockResolvedValue(
+      whisperResult('The essay is due Monday.'),
+    );
+    taskModel.generate.mockResolvedValue(taskReply({ title: 'Essay' }));
+    const api = await recording({ liveTranscript: false });
+    stopRecording();
+    await screen.findByRole('button', { name: 'Add Essay' });
+    // Saved elsewhere after the workspace loaded this recording (e.g. #12).
+    const [stored] = unwrap(await api.listRecordings());
+    unwrap(
+      await api.updateRecording({
+        id: stored.id,
+        baseRevision: stored.revision,
+        tasks: [
+          {
+            id: 'task-manual-0001',
+            title: 'Email the TA',
+            deadline: null,
+            completed: false,
+            origin: 'manual',
+          },
+        ],
+      }),
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Add Essay' }));
+    await waitFor(async () =>
+      expect(
+        unwrap(await api.getRecording(stored.id)).tasks.map((t) => t.title),
+      ).toEqual(['Email the TA', 'Essay']),
+    );
+  });
 });
