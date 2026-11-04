@@ -1,5 +1,7 @@
-import { expect, it } from 'vitest';
+import { describe, expect, it } from 'vitest';
+import type { Task } from '../shared/contracts';
 import {
+  MAX_SUGGESTIONS,
   dismissed,
   emptySession,
   recordingDay,
@@ -91,4 +93,119 @@ it('uses the day in the recording time zone', () => {
   const lateEvening = Date.UTC(2026, 9, 7, 3); // 8 PM Oct 6 in Los Angeles
   expect(recordingDay(lateEvening, 'America/Los_Angeles')).toBe('2026-10-06');
   expect(recordingDay(lateEvening, 'UTC')).toBe('2026-10-07');
+});
+
+describe('the suggestion cap', () => {
+  // Distinct numbered tasks, so nothing merges and only the cap applies.
+  const homework = (count: number, due: (n: number) => string | null) =>
+    Array.from({ length: count }, (_, i) => ({
+      title: `Homework ${i + 1}`,
+      due: due(i + 1),
+    }));
+
+  it('shows everything up to the cap', () => {
+    const session = withFound(
+      emptySession('idle'),
+      homework(MAX_SUGGESTIONS, () => null),
+      day,
+      newId,
+    );
+    expect(session.items).toHaveLength(MAX_SUGGESTIONS);
+    expect(session.overflow).toBe(0);
+  });
+
+  it('counts what it leaves out and prefers dated tasks', () => {
+    // Homework 1-10 have no date; 11-30 are due Friday.
+    const session = withFound(
+      emptySession('idle'),
+      homework(30, (n) => (n > 10 ? 'Friday' : null)),
+      day,
+      newId,
+    );
+    expect(session.items).toHaveLength(25);
+    expect(session.overflow).toBe(5);
+    const titles = session.items.map(({ title }) => title);
+    // All 20 dated tasks, then the first 5 undated ones, in spoken order.
+    expect(titles.slice(0, 5)).toEqual([
+      'Homework 1',
+      'Homework 2',
+      'Homework 3',
+      'Homework 4',
+      'Homework 5',
+    ]);
+    expect(titles).toContain('Homework 30');
+    expect(titles).not.toContain('Homework 6');
+  });
+
+  it('ranks an undated due phrase above no due phrase', () => {
+    const found = [
+      ...homework(MAX_SUGGESTIONS, () => null),
+      { title: 'Lab 7', due: 'next class' },
+    ];
+    const session = withFound(emptySession('idle'), found, day, newId);
+    expect(session.items.map(({ title }) => title)).toContain('Lab 7');
+    expect(session.overflow).toBe(1);
+  });
+
+  it('never touches tasks already added or saved', () => {
+    const accepted: Task = {
+      id: 'task-added-0001',
+      title: 'Essay outline',
+      deadline: null,
+      completed: false,
+      origin: 'extracted',
+    };
+    const start = { ...emptySession('idle'), accepted: [accepted] };
+    const session = withFound(
+      start,
+      homework(40, () => null),
+      day,
+      newId,
+    );
+    expect(session.accepted).toEqual([accepted]);
+    expect(session.items).toHaveLength(MAX_SUGGESTIONS);
+  });
+});
+
+describe('saved tasks', () => {
+  const saved = (title: string, date: string | null): Task => ({
+    id: 'task-saved-0001',
+    title,
+    deadline: date ? { date, time: null } : null,
+    completed: false,
+    origin: 'manual',
+  });
+
+  it('hides a suggestion that repeats a saved task', () => {
+    const session = withFound(
+      emptySession('idle'),
+      [{ title: 'Quiz on recursion', due: 'Friday' }],
+      day,
+      newId,
+      [saved('Quiz', '2026-10-09')],
+    );
+    expect(session.items).toEqual([]);
+  });
+
+  it('keeps the same title due on a different day', () => {
+    const session = withFound(
+      emptySession('idle'),
+      [{ title: 'Homework', due: 'next Friday' }],
+      day,
+      newId,
+      [saved('Homework', '2026-10-09')],
+    );
+    expect(session.items.map(({ title }) => title)).toEqual(['Homework']);
+  });
+
+  it('keeps different work on the same chapter', () => {
+    const session = withFound(
+      emptySession('idle'),
+      [{ title: 'Submit chapter 3 summary', due: null }],
+      day,
+      newId,
+      [saved('Read chapter 3', null)],
+    );
+    expect(session.items).toHaveLength(1);
+  });
 });
