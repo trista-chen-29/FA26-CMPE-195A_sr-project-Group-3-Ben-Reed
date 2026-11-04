@@ -44,6 +44,7 @@ import {
   type Recording,
   type RecordingSummary,
   type RecordingUpdate,
+  type Task,
 } from '../shared/contracts';
 import {
   TranscriptionError,
@@ -53,6 +54,19 @@ import {
 import { filterSegments } from '../transcription/hallucination';
 import { LiveCaptioner, type LiveState } from '../transcription/live';
 import { getWhisperClient } from '../transcription/whisper-client';
+import type { Candidate } from '../tasks/extract';
+import {
+  dismissed,
+  emptySession,
+  recordingDay,
+  taskFrom,
+  withFound,
+  type SuggestionPhase,
+  type SuggestionSession,
+} from '../tasks/suggestions';
+import { TaskExtractor } from '../tasks/task-extractor';
+import { getTaskModelClient } from '../tasks/task-model-client';
+import { TaskSuggestions } from './task-suggestions';
 import { CloseRecordingDialog } from './close-recording-dialog';
 import { ConsentDialog } from './consent-dialog';
 import { getWorkspaceApi, unwrap } from './preview-api';
@@ -63,6 +77,10 @@ type Capture = {
   microphone: MicrophoneCapture;
   upload: AudioUpload;
 };
+type RecordingPatch = Pick<
+  RecordingUpdate,
+  'status' | 'transcript' | 'error' | 'tasks'
+>;
 type Captions = {
   recordingId: string | null;
   state: LiveState;
@@ -118,6 +136,19 @@ export function RecordingWorkspace({ api, preview }: Props) {
   // Captions for the current capture (recordingId null), then for the
   // recording it became until the full pass replaces them.
   const [captions, setCaptions] = useState<Captions | null>(null);
+  // Mirrors `suggestions` for the background transcription, which outlives the
+  // render that started it.
+  const suggestionsRef = useRef<Record<string, SuggestionSession>>({});
+  // Task suggestions by recording id, in memory for this session. `null` key
+  // while recording, before the recording has an id.
+  const [liveSuggestions, setLiveSuggestions] =
+    useState<SuggestionSession | null>(null);
+  const [suggestions, setSuggestions] = useState<
+    Record<string, SuggestionSession>
+  >({});
+  const [taskModelPercent, setTaskModelPercent] = useState<number | null>(null);
+  const liveExtractor = useRef<TaskExtractor | null>(null);
+  const liveTaskRun = useRef(0);
   const clipUrls = useRef<string[]>([]);
   const deviceLost = useRef<() => void>(() => {});
   const uploadFailed = useRef<(error: AudioUploadError) => void>(() => {});
@@ -153,6 +184,12 @@ export function RecordingWorkspace({ api, preview }: Props) {
   const downloadPercent = download
     ? Math.floor((download.loaded / download.total) * 100)
     : 0;
+  const shownSuggestions =
+    mode === 'recording'
+      ? liveSuggestions
+      : selected
+        ? (suggestions[selected.id] ?? null)
+        : null;
   const shownCaptions =
     captions &&
     ((mode === 'recording' && captions.recordingId === null) ||
@@ -250,6 +287,8 @@ export function RecordingWorkspace({ api, preview }: Props) {
       captureRef.current = null;
       captionerRef.current?.cancel();
       captionerRef.current = null;
+      liveExtractor.current?.cancel();
+      liveExtractor.current = null;
       for (const url of clipUrls.current) URL.revokeObjectURL(url);
       clipUrls.current = [];
     },
@@ -309,8 +348,8 @@ export function RecordingWorkspace({ api, preview }: Props) {
       const granted = unwrap(await client.requestMicrophoneAccess());
       if (!mounted.current) return;
       if (!granted) throw new MicrophoneError('permission-denied');
-      const captioner = live ? startCaptions() : null;
       const startedAt = Date.now();
+      const captioner = live ? startCaptions(startedAt) : null;
       // Chunks stream to storage as they are recorded. The upload is created
       // once the recorder's format is known; anything earlier waits here.
       let upload: AudioUpload | undefined;
@@ -327,6 +366,8 @@ export function RecordingWorkspace({ api, preview }: Props) {
       } catch (caught) {
         captioner?.cancel();
         setCaptions(null);
+        stopLiveTasks();
+        setLiveSuggestions(null);
         throw caught;
       }
       upload = new AudioUpload(
@@ -342,6 +383,7 @@ export function RecordingWorkspace({ api, preview }: Props) {
       if (!mounted.current) {
         microphone.cancel();
         captioner?.cancel();
+        stopLiveTasks();
         void upload.cancel();
         return;
       }
@@ -392,6 +434,16 @@ export function RecordingWorkspace({ api, preview }: Props) {
         (previous) => previous && { ...previous, recordingId: recording.id },
       );
       if (afterStop) setError(afterStop);
+      // Live suggestions carry over to the recording they came from. The pass
+      // after Stop covers anything the live extractor hadn't reached.
+      stopLiveTasks();
+      const session = liveSuggestions ?? emptySession('idle');
+      suggestionsRef.current = {
+        ...suggestionsRef.current,
+        [recording.id]: session,
+      };
+      setSuggestions(suggestionsRef.current);
+      setLiveSuggestions(null);
       void transcribe(recording, liveText);
     });
   deviceLost.current = () =>
@@ -403,21 +455,86 @@ export function RecordingWorkspace({ api, preview }: Props) {
     setError(`The recording could not be saved. ${failure.message}`);
   };
 
+  const stopLiveTasks = () => {
+    liveTaskRun.current++;
+    liveExtractor.current?.cancel();
+    liveExtractor.current = null;
+  };
+
+  // Detected tasks while recording. Only on a GPU: on the CPU the model would
+  // compete with captions, so those machines wait for the pass after Stop.
+  const startLiveTasks = (startedAt: number) => {
+    const taskModel = getTaskModelClient();
+    const day = recordingDay(
+      startedAt,
+      Intl.DateTimeFormat().resolvedOptions().timeZone,
+    );
+    const heard: string[] = [];
+    let forward: (text: string) => void = (text) => {
+      heard.push(text);
+    };
+    const run = ++liveTaskRun.current;
+    setLiveSuggestions(emptySession('loading'));
+    setTaskModelPercent(null);
+    const unsubscribe = taskModel.onProgress(({ loaded, total }) =>
+      setTaskModelPercent(
+        total > 0 ? Math.floor((loaded / total) * 100) : null,
+      ),
+    );
+    void taskModel
+      .load()
+      .then(
+        (backend) => {
+          // Stopped or cancelled while the model was loading.
+          if (!mounted.current || liveTaskRun.current !== run) return;
+          setLiveSuggestions(
+            (previous) =>
+              previous && {
+                ...previous,
+                phase: backend === 'webgpu' ? 'listening' : 'waiting',
+              },
+          );
+          if (backend !== 'webgpu') {
+            forward = () => {};
+            return;
+          }
+          const extractor = new TaskExtractor(taskModel.generate, (found) =>
+            setLiveSuggestions(
+              (previous) => previous && withFound(previous, found, day),
+            ),
+          );
+          liveExtractor.current = extractor;
+          forward = (text) => extractor.push(text);
+          for (const text of heard) forward(text);
+        },
+        () =>
+          setLiveSuggestions(
+            (previous) => previous && { ...previous, phase: 'unavailable' },
+          ),
+      )
+      .finally(unsubscribe);
+    return (text: string) => forward(text);
+  };
+
   // Warms the model so captions are not held up by loading, and reports
   // first-run download progress alongside the captions.
-  const startCaptions = () => {
+  const startCaptions = (startedAt: number) => {
+    const onSegment = startLiveTasks(startedAt);
     const whisper = getWhisperClient();
     // Numbers and device names only, for tuning against real rooms and GPUs.
     const diagnostics = import.meta.env.DEV && import.meta.env.MODE !== 'test';
     const captioner = new LiveCaptioner(
       whisper,
       (state) => setCaptions((previous) => previous && { ...previous, state }),
-      diagnostics
-        ? {
-            onCommit: (diagnostic) =>
-              console.debug('[live] commit', diagnostic),
-          }
-        : {},
+      {
+        onSegment,
+        ...(diagnostics
+          ? {
+              onCommit: (diagnostic) =>
+                console.debug('[live] commit', diagnostic),
+            }
+          : {}),
+      },
     );
     setCaptions({
       recordingId: null,
@@ -469,6 +586,8 @@ export function RecordingWorkspace({ api, preview }: Props) {
     captureRef.current = null;
     captionerRef.current?.cancel();
     captionerRef.current = null;
+    stopLiveTasks();
+    setLiveSuggestions(null);
     setCaptions(null);
     setCapture(null);
     setElapsed(0);
@@ -499,9 +618,13 @@ export function RecordingWorkspace({ api, preview }: Props) {
 
   // Saves with the revision the update is based on. A CONFLICT means the
   // recording changed meanwhile: reload it and apply once more.
+  useEffect(() => {
+    suggestionsRef.current = suggestions;
+  }, [suggestions]);
+
   const save = async (
     recording: Recording,
-    patch: Pick<RecordingUpdate, 'status' | 'transcript' | 'error'>,
+    patch: RecordingPatch,
   ): Promise<Recording> => {
     if (!client) return { ...recording, ...patch };
     const attempt = (base: Recording) =>
@@ -517,7 +640,7 @@ export function RecordingWorkspace({ api, preview }: Props) {
     }
     if (result.ok) return result.value;
     if (mounted.current)
-      setError(`The transcript could not be saved. ${result.error.message}`);
+      setError(`Your changes could not be saved. ${result.error.message}`);
     return { ...recording, ...patch };
   };
 
@@ -536,7 +659,8 @@ export function RecordingWorkspace({ api, preview }: Props) {
           : current,
       ),
     );
-    let patch: Pick<RecordingUpdate, 'status' | 'transcript' | 'error'>;
+    let patch: RecordingPatch;
+    let spoken: string[] = [];
     try {
       const samples = await decodeForWhisper(await loadClip(recording));
       // Measured before the samples are transferred to the worker. A clip
@@ -547,11 +671,12 @@ export function RecordingWorkspace({ api, preview }: Props) {
       const result = hasSpeech ? await whisper.transcribe(samples) : null;
       // The full pass replaces live captions; they only fill in for an
       // empty result.
-      const text = result
-        ? filterSegments(result.segments, map, minSpeechMs)
-            .map((segment) => segment.text)
-            .join(' ')
-        : '';
+      spoken = result
+        ? filterSegments(result.segments, map, minSpeechMs).map(
+            (segment) => segment.text,
+          )
+        : [];
+      const text = spoken.join(' ');
       patch = {
         status: 'ready',
         transcript: text || (await liveText),
@@ -579,13 +704,139 @@ export function RecordingWorkspace({ api, preview }: Props) {
       unsubscribe();
     }
     // Saved even if the workspace has closed, so the result is not lost.
-    const saved = await save(recording, patch);
+    const added = acceptedFor(recording.id);
+    let saved = await save(
+      recording,
+      added.length
+        ? { ...patch, tasks: [...recording.tasks, ...added] }
+        : patch,
+    );
+    // Anything added while that save was running goes in with a second one.
+    const late = acceptedFor(recording.id).filter(
+      (task) => !added.some(({ id }) => id === task.id),
+    );
+    if (late.length)
+      saved = await save(saved, { tasks: [...saved.tasks, ...late] });
+    clearAccepted(recording.id, [...added, ...late]);
     if (!mounted.current) return;
     setTranscribing(null);
     setCaptions((previous) =>
       previous?.recordingId === recording.id ? null : previous,
     );
     replaceRecording(saved);
+    if (saved.status === 'ready' && saved.transcript)
+      void findTasks(saved, spoken.length ? spoken : [saved.transcript]);
+    else setPhase(saved.id, 'idle');
+  };
+
+  const setPhase = (id: string, phase: SuggestionPhase) =>
+    setSuggestions((previous) => ({
+      ...previous,
+      [id]: { ...(previous[id] ?? emptySession('idle')), phase },
+    }));
+
+  const acceptedFor = (id: string) =>
+    suggestionsRef.current[id]?.accepted ?? [];
+
+  const clearAccepted = (id: string, saved: Task[]) => {
+    if (!saved.length) return;
+    const without = (session: SuggestionSession) => ({
+      ...session,
+      accepted: session.accepted.filter(
+        (task) => !saved.some(({ id: savedId }) => savedId === task.id),
+      ),
+    });
+    suggestionsRef.current = {
+      ...suggestionsRef.current,
+      [id]: without(suggestionsRef.current[id]),
+    };
+    setSuggestions((previous) => ({
+      ...previous,
+      [id]: without(previous[id]),
+    }));
+  };
+
+  // Runs after the transcript is saved, so a long lecture on a slow machine
+  // isn't held in "processing". What the full transcript yields replaces the
+  // live suggestions, unless this pass failed.
+  const findTasks = async (recording: Recording, spoken: string[]) => {
+    const taskModel = getTaskModelClient();
+    setPhase(recording.id, 'finding');
+    const day = recordingDay(recording.startedAt, recording.timeZone);
+    let found: Candidate[] | null = null;
+    try {
+      await taskModel.load();
+      const extractor = new TaskExtractor(taskModel.generate);
+      for (const text of spoken) extractor.push(text);
+      const tasks = await extractor.finish();
+      if (!extractor.failures) found = tasks;
+    } catch {
+      found = null;
+    }
+    if (!mounted.current) return;
+    setSuggestions((previous) => {
+      const session = previous[recording.id] ?? emptySession('idle');
+      const known = recording.tasks.map((task) => task.title);
+      const next = found
+        ? withFound(
+            { ...session, answered: [...session.answered, ...known] },
+            found,
+            day,
+          )
+        : session;
+      return {
+        ...previous,
+        [recording.id]: {
+          ...next,
+          phase: found || next.items.length ? 'idle' : 'unavailable',
+        },
+      };
+    });
+  };
+
+  const addSuggestion = (id: string) =>
+    perform(async () => {
+      if (mode === 'recording' || !selected) {
+        setLiveSuggestions((previous) => {
+          const item = previous?.items.find((entry) => entry.id === id);
+          return previous && item
+            ? {
+                ...dismissed(previous, id),
+                accepted: [...previous.accepted, taskFrom(item)],
+              }
+            : previous;
+        });
+        return;
+      }
+      const session = suggestions[selected.id];
+      const item = session?.items.find((entry) => entry.id === id);
+      if (!session || !item) return;
+      const next = dismissed(session, id);
+      if (selected.status !== 'ready') {
+        const held = { ...next, accepted: [...next.accepted, taskFrom(item)] };
+        suggestionsRef.current = {
+          ...suggestionsRef.current,
+          [selected.id]: held,
+        };
+        setSuggestions((previous) => ({ ...previous, [selected.id]: held }));
+        return;
+      }
+      setSuggestions((previous) => ({ ...previous, [selected.id]: next }));
+      const saved = await save(selected, {
+        tasks: [...selected.tasks, taskFrom(item)],
+      });
+      if (mounted.current) replaceRecording(saved);
+    });
+
+  const dismissSuggestion = (id: string) => {
+    if (mode === 'recording' || !selected) {
+      setLiveSuggestions((previous) => previous && dismissed(previous, id));
+      return;
+    }
+    setSuggestions((previous) => ({
+      ...previous,
+      [selected.id]: dismissed(previous[selected.id], id),
+    }));
   };
 
   const retryTranscription = () =>
@@ -964,6 +1215,17 @@ export function RecordingWorkspace({ api, preview }: Props) {
               {selected?.tasks.length ?? 0} tasks
             </span>
           </div>
+          {shownSuggestions && (
+            <TaskSuggestions
+              phase={shownSuggestions.phase}
+              percent={taskModelPercent}
+              items={shownSuggestions.items}
+              added={shownSuggestions.accepted}
+              disabled={busy}
+              onAdd={(id) => void addSuggestion(id)}
+              onDismiss={dismissSuggestion}
+            />
+          )}
           {selected?.tasks.length ? (
             <>
               <ul>
@@ -1016,7 +1278,8 @@ export function RecordingWorkspace({ api, preview }: Props) {
                 {selected.tasks.length} complete
               </p>
             </>
-          ) : (
+          ) : shownSuggestions?.items.length ||
+            shownSuggestions?.accepted.length ? null : (
             <div className={emptyState}>
               <ListTodo className="size-7.5" strokeWidth={1.3} />
               <h3 className="font-serif text-xl">Room for what comes next</h3>

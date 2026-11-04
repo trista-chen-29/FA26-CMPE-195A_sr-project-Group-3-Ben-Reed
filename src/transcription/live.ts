@@ -65,6 +65,8 @@ export type LiveOptions = SegmenterOptions & {
   minNewAudioMs: number;
   now: () => number;
   onCommit: (diagnostic: CommitDiagnostic) => void;
+  // Each committed segment's text, once, in spoken order.
+  onSegment: (text: string) => void;
 };
 
 const blockMs = 100;
@@ -74,6 +76,7 @@ const defaultLiveOptions: LiveOptions = {
   minNewAudioMs: 300,
   now: () => performance.now(),
   onCommit: () => {},
+  onSegment: () => {},
 };
 
 // What the latest provisional pass heard, with chunk starts as absolute
@@ -101,6 +104,7 @@ export class LiveCaptioner {
   private passInFlight = false;
   private provisional = '';
   private heard: Heard | null = null;
+  private delivered = 0;
   private lagMs: number | null = null;
   private nextSeq = 0;
   // Committed segments by seq; undefined while its request is in flight.
@@ -329,8 +333,17 @@ export class LiveCaptioner {
     return result;
   }
 
+  private deliverSegments() {
+    for (; this.delivered < this.nextSeq; this.delivered++) {
+      const segment = this.segments.get(this.delivered);
+      if (!segment) return;
+      if (segment.text) this.options.onSegment(segment.text);
+    }
+  }
+
   private emit() {
     if (this.cancelled) return;
+    this.deliverSegments();
     // Committed text flows in seq order: once one segment is still in
     // flight, everything after it (even finished segments) is still refining.
     const committed: string[] = [];

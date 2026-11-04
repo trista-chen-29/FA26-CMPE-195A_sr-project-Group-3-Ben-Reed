@@ -345,3 +345,24 @@ it('commits rather than overflowing if the segmenter never cuts', () => {
   push(live, 'speech', 66_000);
   expect(spy.mock.calls.some(([, options]) => !options)).toBe(true);
 });
+
+it('delivers each committed segment once, in spoken order', async () => {
+  const segments: string[] = [];
+  const live = new LiveCaptioner(whisper, (state) => states.push(state), {
+    now: () => now,
+    onSegment: (text) => segments.push(text),
+  });
+  push(live, 'speech', 5000);
+  push(live, 'silence', 600);
+  push(live, 'speech', 5000);
+  push(live, 'silence', 600);
+  const [first, second] = calls.filter((call) => !call.options);
+
+  second.resolve('Second.');
+  await flush();
+  expect(segments).toEqual([]);
+  first.resolve('First.');
+  await flush();
+  expect(segments).toEqual(['First.', 'Second.']);
+  live.cancel();
+});
