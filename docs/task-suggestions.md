@@ -19,7 +19,16 @@ transcripts never leave it.
    Thursday" means the following Monday-to-Sunday week. "Next class" has no date
    and stays in the title.
 5. **Merging** (`mergeCandidate`). Repeats collapse, spoken corrections update
-   the date, and chapter 1 and chapter 10 stay apart.
+   the date, and chapter 1 and chapter 10 stay apart. Different specific
+   actions stay apart too: "Read chapter 3" and "Submit chapter 3 summary" are
+   two tasks, while "Midterm" still collapses into "Study for the midterm".
+6. **Cap** (`withFound`). At most 25 suggestions are listed. Ranking: a
+   resolved deadline first, then an unresolved due phrase such as "next class",
+   then no date; ties go to whichever was said first. The list keeps spoken
+   order and says how many were left out. Tasks already added or saved,
+   manual ones included, are never removed or counted. A suggestion that
+   repeats a saved task is hidden unless its parsed deadline is a different
+   day, so this week's and next week's homework both appear.
 
 The model downloads alongside Whisper. It runs live only on WebGPU with
 `shader-f16`; Intel GPUs and CPU-only machines wait for the pass after Stop, so
@@ -31,6 +40,10 @@ and replaces the live suggestions, unless that pass fails. Tasks already added
 or dismissed don't come back. That keeps a long lecture on a slow machine from
 sitting in "processing", but it does mean tasks aren't saved atomically with
 the transcript as #8 describes.
+
+A pass that recognizes nothing, such as a Retry on silent audio, keeps any
+transcript already saved for the recording and says so. A failed pass leaves
+the recording "failed" with its audio, so Retry can run again.
 
 Suggestions live in memory until added, because `src/shared/contracts.ts` has no
 state for them. Closing the app discards any not yet added.
