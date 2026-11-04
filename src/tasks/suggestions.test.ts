@@ -59,6 +59,36 @@ it('does not bring back an answered suggestion', () => {
   ).toEqual([]);
 });
 
+it('still suggests a more specific task after a generic one is dismissed', () => {
+  const session = withFound(
+    emptySession('listening'),
+    [{ title: 'Quiz', due: null }],
+    day,
+    newId,
+  );
+  const answered = dismissed(session, session.items[0].id);
+  const later = withFound(
+    answered,
+    [{ title: 'Quiz on recursion', due: 'Friday' }],
+    day,
+    newId,
+  );
+  expect(later.items.map(({ title }) => title)).toEqual(['Quiz on recursion']);
+});
+
+it('does not bring back a vaguer repeat of a dismissed task', () => {
+  const session = withFound(
+    emptySession('listening'),
+    [{ title: 'Quiz on recursion', due: null }],
+    day,
+    newId,
+  );
+  const answered = dismissed(session, session.items[0].id);
+  expect(
+    withFound(answered, [{ title: 'Quiz', due: null }], day, newId).items,
+  ).toEqual([]);
+});
+
 it('ignores dismissing something already gone', () => {
   const session = emptySession('idle');
   expect(dismissed(session, 'missing')).toBe(session);

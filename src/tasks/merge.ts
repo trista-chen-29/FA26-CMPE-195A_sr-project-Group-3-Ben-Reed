@@ -53,6 +53,12 @@ export function sameTask(a: string, b: string): boolean {
   return small.size > 0 && [...small].every((word) => large.has(word));
 }
 
+// Whether `title` adds nothing to `earlier`: the same task, said no more
+// specifically. Dismissing the vague "Quiz" must not hide a later "Quiz on
+// recursion", which may be the real task.
+export const coveredBy = (title: string, earlier: string) =>
+  sameTask(title, earlier) && key(title).size <= key(earlier).size;
+
 // Once dates are parsed, the same title due on different days is different
 // work, like this week's and next week's homework. An unknown date matches
 // anything, so a reminder that leaves out the date still collapses. The time
