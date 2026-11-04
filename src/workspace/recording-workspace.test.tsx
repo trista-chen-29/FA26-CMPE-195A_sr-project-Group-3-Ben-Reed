@@ -110,15 +110,17 @@ beforeEach(() => {
       options,
       mimeType: 'audio/webm;codecs=opus',
       // Like MediaRecorder, the last chunk is delivered as recording stops;
-      // the workspace streams it to storage rather than keeping a clip.
+      // the workspace streams it to storage rather than keeping a clip. A
+      // second of speech in 1000 bytes is just enough to be kept.
       stop: vi.fn(async () => {
         options.onChunk?.(
-          new Blob(['audio'], { type: 'audio/webm;codecs=opus' }),
+          new Blob(['audio'.repeat(200)], { type: 'audio/webm;codecs=opus' }),
         );
         return {
           blob: new Blob([], { type: 'audio/webm;codecs=opus' }),
           mimeType: 'audio/webm;codecs=opus',
           durationMs: 1000,
+          speechMs: 1000,
         };
       }),
       cancel: vi.fn<MicrophoneCapture['cancel']>(),
@@ -511,7 +513,7 @@ describe('recording workspace with shared mocks', () => {
       status: 'ready',
       transcript: 'Hello class.',
       revision: 1,
-      audio: { mimeType: 'audio/webm;codecs=opus', byteLength: 5 },
+      audio: { mimeType: 'audio/webm;codecs=opus', byteLength: 1000 },
     });
     expect(
       screen.getByLabelText('Play recording of Untitled lecture'),
@@ -1031,6 +1033,44 @@ describe('saving recordings', () => {
     expect(lastCapture.cancel).toHaveBeenCalled();
     await waitFor(() => expect(cancel).toHaveBeenCalled());
     expect(unwrap(await api.listRecordings())).toEqual([]);
+  });
+
+  it.each([
+    ['too short', { durationMs: 500 }, 'That recording was too short to keep'],
+    ['silent', { speechMs: 0 }, 'No speech was heard'],
+  ])('discards a %s recording and says why', async (_, clip, message) => {
+    const api = await renderReady();
+    const cancel = vi.spyOn(api, 'cancelAudio');
+    const finalize = vi.spyOn(api, 'finalizeAudio');
+    await record();
+    const stop = lastCapture.stop.getMockImplementation()!;
+    lastCapture.stop.mockImplementation(async () => ({
+      ...(await stop()),
+      ...clip,
+    }));
+    fireEvent.click(screen.getByRole('button', { name: 'Stop recording' }));
+    expect((await screen.findByRole('alert')).textContent).toContain(message);
+    await screen.findByText('Idle — ready for a new lecture');
+    expect(lastCapture.stop).toHaveBeenCalledOnce();
+    await waitFor(() => expect(cancel).toHaveBeenCalledOnce());
+    expect(finalize).not.toHaveBeenCalled();
+    expect(whisper.transcribe).not.toHaveBeenCalled();
+    expect(screen.getByText(/No lectures yet/)).toBeTruthy();
+    expect(unwrap(await api.listRecordings())).toEqual([]);
+  });
+
+  it('saves once when Stop is pressed twice and the device is lost meanwhile', async () => {
+    const api = await renderReady();
+    const finalize = vi.spyOn(api, 'finalizeAudio');
+    await record();
+    const stopButton = screen.getByRole('button', { name: 'Stop recording' });
+    fireEvent.click(stopButton);
+    fireEvent.click(stopButton);
+    act(() => lastCapture.options.onDeviceLost?.());
+    await screen.findByText('Hello class.');
+    expect(lastCapture.stop).toHaveBeenCalledOnce();
+    expect(finalize).toHaveBeenCalledOnce();
+    expect(unwrap(await api.listRecordings())).toHaveLength(1);
   });
 
   it('reports a failed finalize without adding a history row', async () => {

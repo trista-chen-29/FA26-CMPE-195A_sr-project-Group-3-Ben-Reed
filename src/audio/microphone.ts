@@ -3,6 +3,12 @@
 // the tracks and the AudioContext so the OS microphone indicator turns off.
 import { AudioMimeType, WHISPER_SAMPLE_RATE } from '../shared/contracts';
 import pcmTapUrl from './pcm-tap.worklet.js?url';
+import {
+  defaultSegmenterOptions,
+  frameRms,
+  NoiseFloor,
+  speechThreshold,
+} from './segmenter';
 
 export type MicrophoneErrorCode =
   | 'permission-denied'
@@ -35,6 +41,9 @@ export type MicrophoneClip = {
   blob: Blob;
   mimeType: string;
   durationMs: number;
+  // How much of the recording sounded like speech, so Stop can discard a
+  // silent one (#3).
+  speechMs: number;
 };
 
 export type MicrophoneCapture = {
@@ -52,7 +61,7 @@ export type StartMicrophoneOptions = {
   // The input device went away; MediaRecorder stops on its own.
   onDeviceLost?: () => void;
   // Live captions: mono PCM at WHISPER_SAMPLE_RATE in 100 ms blocks, until
-  // Stop or Cancel. Omit it to skip the audio tap entirely.
+  // Stop or Cancel. The tap runs either way, to measure speech.
   onPcm?: (samples: Float32Array) => void;
   // Streams each encoded chunk (about one per second, in order) instead of
   // keeping the recording in memory; the clip returned by stop() is then
@@ -76,6 +85,15 @@ const audioBitsPerSecond = 64_000;
 const chunkIntervalMs = 1_000;
 const levelIntervalMs = 100;
 const pcmBlockSize = WHISPER_SAMPLE_RATE / 10;
+// Speech is judged like live captions, against the room's noise floor, but
+// with a minimum of -60 dBFS (the level meter's zero) instead of the captions'
+// 0.006, so a quiet, distant lecturer still counts and only a recording with
+// no speech at all is discarded. 20 ms frames tile each 100 ms block exactly.
+const speechOptions = {
+  ...defaultSegmenterOptions,
+  frameMs: 20,
+  speechRms: 0.001,
+};
 
 export function pickMimeType(): string | undefined {
   return preferredMimeTypes.find(
@@ -124,10 +142,11 @@ export const startMicrophone: StartMicrophone = async ({
   let context: AudioContext | undefined;
   let tap: AudioWorkletNode | undefined;
   let levelTimer: ReturnType<typeof setInterval> | undefined;
-  // PCM blocks are forwarded only while recording, not after Stop or Cancel.
-  let forwarding = Boolean(onPcm);
+  // PCM blocks are measured and forwarded only while recording, not after
+  // Stop or Cancel.
+  let listening = true;
   const release = () => {
-    forwarding = false;
+    listening = false;
     clearInterval(levelTimer);
     tap?.port.close();
     tap?.disconnect();
@@ -154,29 +173,32 @@ export const startMicrophone: StartMicrophone = async ({
     });
 
     // At 16 kHz Chromium resamples the (typically 48 kHz) track for us.
-    context = onPcm
-      ? new AudioContext({ sampleRate: WHISPER_SAMPLE_RATE })
-      : new AudioContext();
+    context = new AudioContext({ sampleRate: WHISPER_SAMPLE_RATE });
     const analyser = context.createAnalyser();
     analyser.fftSize = 2048;
     const source = context.createMediaStreamSource(stream);
     source.connect(analyser);
-    if (onPcm) {
-      // A worklet failure is ours, not the device's: report it generically.
-      await context.audioWorklet.addModule(pcmTapUrl).catch(() => {
-        throw new MicrophoneError('failed');
-      });
-      // No outputs: the tap only reads audio and never reaches the speakers.
-      tap = new AudioWorkletNode(context, 'pcm-tap', {
-        numberOfInputs: 1,
-        numberOfOutputs: 0,
-        processorOptions: { blockSize: pcmBlockSize },
-      });
-      tap.port.onmessage = (event: MessageEvent<Float32Array>) => {
-        if (forwarding) onPcm(event.data);
-      };
-      source.connect(tap);
-    }
+    // A worklet failure is ours, not the device's: report it generically.
+    await context.audioWorklet.addModule(pcmTapUrl).catch(() => {
+      throw new MicrophoneError('failed');
+    });
+    // No outputs: the tap only reads audio and never reaches the speakers.
+    tap = new AudioWorkletNode(context, 'pcm-tap', {
+      numberOfInputs: 1,
+      numberOfOutputs: 0,
+      processorOptions: { blockSize: pcmBlockSize },
+    });
+    const noise = new NoiseFloor(speechOptions);
+    let speechMs = 0;
+    tap.port.onmessage = (event: MessageEvent<Float32Array>) => {
+      if (!listening) return;
+      noise.add(event.data);
+      const threshold = speechThreshold(noise.value, speechOptions);
+      for (const rms of frameRms(event.data, speechOptions))
+        if (rms >= threshold) speechMs += speechOptions.frameMs;
+      onPcm?.(event.data);
+    };
+    source.connect(tap);
     const samples = new Float32Array(analyser.fftSize);
     if (onLevel)
       levelTimer = setInterval(() => {
@@ -214,7 +236,7 @@ export const startMicrophone: StartMicrophone = async ({
       mimeType,
       stop() {
         clip ??= (async () => {
-          forwarding = false;
+          listening = false;
           endedAt = performance.now();
           if (recorder.state !== 'inactive') recorder.stop();
           await stopped;
@@ -223,6 +245,7 @@ export const startMicrophone: StartMicrophone = async ({
             blob: new Blob(chunks, { type: mimeType }),
             mimeType,
             durationMs: Math.round(endedAt - startedAt),
+            speechMs,
           };
         })();
         return clip;
