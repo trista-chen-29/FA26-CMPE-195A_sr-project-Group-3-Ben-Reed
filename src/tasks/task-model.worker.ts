@@ -4,6 +4,7 @@ import { env, pipeline } from '@huggingface/transformers';
 import ortMjs from 'onnxruntime-web/ort-wasm-simd-threaded.asyncify.mjs?url';
 import ortWasm from 'onnxruntime-web/ort-wasm-simd-threaded.asyncify.wasm?url';
 import {
+  loadWithFallback,
   pickTaskBackend,
   TASK_MODEL,
   type FromTaskWorker,
@@ -43,15 +44,22 @@ async function detectBackend(): Promise<TaskBackend> {
 
 function load() {
   loading ??= (async () => {
-    const backend = await detectBackend();
-    const model = await pipeline('text-generation', TASK_MODEL, {
-      device: backend,
-      dtype: 'q4f16',
-      progress_callback: (info) => {
-        if (info.status === 'progress_total')
-          post({ type: 'progress', loaded: info.loaded, total: info.total });
-      },
-    });
+    const { model, backend } = await loadWithFallback(
+      await detectBackend(),
+      (device) =>
+        pipeline('text-generation', TASK_MODEL, {
+          device,
+          dtype: 'q4f16',
+          progress_callback: (info) => {
+            if (info.status === 'progress_total')
+              post({
+                type: 'progress',
+                loaded: info.loaded,
+                total: info.total,
+              });
+          },
+        }),
+    );
     return { model: model as unknown as Generator, backend };
   })().catch((error: unknown) => {
     // A failed download must not poison later retries.

@@ -85,7 +85,7 @@ async function webGpuPlan(deps: EngineDeps): Promise<GpuPlan | undefined> {
   };
 }
 
-function isNetworkError(error: unknown): boolean {
+export function isNetworkError(error: unknown): boolean {
   const message = error instanceof Error ? error.message : String(error);
   // fetch() rejects with "Failed to fetch"; Transformers.js reports HTTP
   // failures with the status or "Could not locate file".

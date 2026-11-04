@@ -1,6 +1,7 @@
-import { expect, it, vi } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { TaskModelClient } from './task-model-client';
 import {
+  loadWithFallback,
   pickTaskBackend,
   type FromTaskWorker,
   type ToTaskWorker,
@@ -103,4 +104,46 @@ it('uses a GPU only when the model can run well on it', () => {
   expect(pickTaskBackend(gpu('intel', ['shader-f16']))).toBe('wasm');
   expect(pickTaskBackend(gpu('google', ['shader-f16'], true))).toBe('wasm');
   expect(pickTaskBackend(null)).toBe('wasm');
+});
+
+describe('loadWithFallback', () => {
+  it('uses the GPU when it starts', async () => {
+    const create = vi.fn(async (backend: string) => `model on ${backend}`);
+    expect(await loadWithFallback('webgpu', create)).toEqual({
+      model: 'model on webgpu',
+      backend: 'webgpu',
+    });
+    expect(create).toHaveBeenCalledOnce();
+  });
+
+  it('falls back to WASM when the GPU session cannot start', async () => {
+    const create = vi.fn(async (backend: string) => {
+      if (backend === 'webgpu') throw new Error('GPU device lost');
+      return 'model on wasm';
+    });
+    expect(await loadWithFallback('webgpu', create)).toEqual({
+      model: 'model on wasm',
+      backend: 'wasm',
+    });
+  });
+
+  it('does not retry a failed download on WASM', async () => {
+    const create = vi.fn(async () => {
+      throw new Error('Failed to fetch');
+    });
+    await expect(loadWithFallback('webgpu', create)).rejects.toThrow(
+      'Failed to fetch',
+    );
+    expect(create).toHaveBeenCalledOnce();
+  });
+
+  it('reports a WASM failure as is', async () => {
+    const create = vi.fn(async () => {
+      throw new Error('init failed');
+    });
+    await expect(loadWithFallback('wasm', create)).rejects.toThrow(
+      'init failed',
+    );
+    expect(create).toHaveBeenCalledOnce();
+  });
 });
