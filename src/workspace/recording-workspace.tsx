@@ -684,10 +684,16 @@ export function RecordingWorkspace({ api, preview }: Props) {
             (segment) => segment.text,
           )
         : [];
-      const text = spoken.join(' ');
+      const text = spoken.join(' ') || (await liveText);
+      // A pass that hears nothing must not erase text already saved for this
+      // recording, e.g. by an earlier pass or the student's edits (#8, #12).
+      if (!text && recording.transcript && mounted.current)
+        setError(
+          'No new speech was recognized. The earlier transcript was kept.',
+        );
       patch = {
         status: 'ready',
-        transcript: text || (await liveText),
+        transcript: text || recording.transcript,
         error: null,
       };
       if (result)
