@@ -1,7 +1,19 @@
-import { app, BrowserWindow, powerSaveBlocker, session } from 'electron';
+import {
+  app,
+  BrowserWindow,
+  net,
+  powerSaveBlocker,
+  protocol,
+  session,
+} from 'electron';
 import path from 'node:path';
-import { pathToFileURL } from 'node:url';
 import started from 'electron-squirrel-startup';
+import {
+  appEntryUrl,
+  appScheme,
+  appSchemePrivileges,
+  createAppHandler,
+} from './main/app-protocol';
 import { installPermissionHandlers } from './main/permissions';
 
 import { registerIpc } from './main/ipc';
@@ -23,8 +35,10 @@ const rendererFile = path.join(
   __dirname,
   `../renderer/${MAIN_WINDOW_VITE_NAME}/index.html`,
 );
-const rendererEntryUrl =
-  MAIN_WINDOW_VITE_DEV_SERVER_URL ?? pathToFileURL(rendererFile).toString();
+const rendererEntryUrl = MAIN_WINDOW_VITE_DEV_SERVER_URL ?? appEntryUrl;
+
+// Must run before the app is ready.
+protocol.registerSchemesAsPrivileged([appSchemePrivileges]);
 
 // Chromium enables WebGPU on Linux only for a few Intel and NVIDIA setups.
 // Without these, Whisper gets no adapter (or the CPU-bound SwiftShader
@@ -58,11 +72,7 @@ const createWindow = () => {
   });
 
   // and load the index.html of the app.
-  if (MAIN_WINDOW_VITE_DEV_SERVER_URL) {
-    mainWindow.loadURL(MAIN_WINDOW_VITE_DEV_SERVER_URL);
-  } else {
-    mainWindow.loadFile(rendererFile);
-  }
+  mainWindow.loadURL(rendererEntryUrl);
 };
 
 // This method will be called when Electron has finished
@@ -83,6 +93,13 @@ if (!started && isPrimaryInstance) {
           : undefined;
       },
     });
+    if (!MAIN_WINDOW_VITE_DEV_SERVER_URL)
+      protocol.handle(
+        appScheme,
+        createAppHandler(path.dirname(rendererFile), (fileUrl) =>
+          net.fetch(fileUrl),
+        ),
+      );
     registerIpc(store, rendererEntryUrl);
     installPermissionHandlers(
       session.defaultSession,
