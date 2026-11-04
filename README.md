@@ -82,6 +82,15 @@ Exact versions are recorded in `package.json` and `package-lock.json`. See the
 
 ---
 
+## Privacy
+
+Catch keeps lecture audio, transcripts and tasks on your computer and asks you
+to confirm your professor's permission before every recording. See the
+[privacy policy](docs/privacy-policy.md) for what is stored, where, for how
+long, and how to delete it.
+
+---
+
 ## Getting Started
 
 ### Prerequisites
