@@ -160,6 +160,49 @@ the microphone:
 
 The rejected recordings added no row and left no file in `recordings/`.
 
+### Long sessions (#3)
+
+Neither process keeps the lecture in memory. MediaRecorder hands over a
+chunk about once a second, `AudioUpload` sends it to main, and main appends
+it to the partial file. `src/workspace/long-session.test.ts` checks this
+without waiting 75 minutes. It streams 75 minutes of 64 kbps audio (4,500
+chunks of 8,000 bytes, 34.3 MB) through the real `AudioUpload` and
+`CatchStore` into a temporary folder, one chunk at a time as MediaRecorder
+would. It then checks the final size, that only the finished `.webm` is left,
+and that every byte came back in order. It fails if memory grows by 8 MB or
+more. It is opt-in, because memory numbers vary between machines:
+
+```bash
+CATCH_LONG_SESSION=1 NODE_OPTIONS=--expose-gc npx vitest run long-session --silent=false
+```
+
+On Windows 11 with Node 24.4 on November 3, 2026, three runs took 2.1 to 2.6
+seconds, with peak memory growth of 0.2 to 1.5 MB. A deliberate change that
+kept every chunk in memory grew it by 35.5 MB and failed the check.
+
+The harness does not cover Electron IPC, MediaRecorder, live captions or real
+time. One real-time recording ran on Windows 11 on November 3, 2026, in the
+packaged app (`npm run package`), on battery, with live captions off and a
+synthetic WAV file as Chromium's fake microphone. It recorded **49.3 minutes**
+without a break, until the laptop lid was closed:
+
+- Eight minutes in, Windows entered Modern Standby on idle timeout (screen
+  off). Recording carried on through the next 41 minutes.
+- The partial file grew by 2.3 MB every 5 minutes, as 64 kbps should.
+- The renderer's heap after garbage collection stayed between 4.5 and 4.9 MB.
+  The largest Catch process held 182 MB of private memory from minute 10 on.
+  All five processes together fell from 424 MB at the start to 364 MB at
+  minute 10, then rose to 376 MB by minute 45. Which process grew was not
+  recorded.
+- Closing the lid stopped capture, apart from a few seconds when Windows
+  briefly woke. When the lid was opened almost three hours later, the same
+  recording resumed. Stop saved a 24.7 MB `.webm` whose timestamps hold 50.8
+  minutes of audio, with gaps totaling 171 minutes. The timer and history
+  showed 221:35, which counts the time asleep.
+
+Still needed for the pilot: an unbroken 75-minute real-time recording, one with
+live captions on, and runs on macOS and Linux.
+
 ## Review
 
 1. Open Catch, read the notice, and try Tab, Shift+Tab and Escape.
