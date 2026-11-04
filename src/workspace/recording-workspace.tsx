@@ -63,6 +63,12 @@ type Capture = {
   microphone: MicrophoneCapture;
   upload: AudioUpload;
 };
+// A stopped recording whose final save failed, still on disk until the user
+// saves it again or discards it.
+type Unsaved = {
+  upload: AudioUpload;
+  details: Parameters<AudioUpload['finish']>[0];
+};
 type Captions = {
   recordingId: string | null;
   state: LiveState;
@@ -101,6 +107,7 @@ export function RecordingWorkspace({ api, preview }: Props) {
   // Mirrors `capture` for callbacks that outlive a render: device loss and
   // unmount must reach the live microphone, not a stale closure.
   const captureRef = useRef<Capture | null>(null);
+  const [unsaved, setUnsaved] = useState<Unsaved | null>(null);
   const [level, setLevel] = useState(0);
   // Playable clips read back from storage for this session's recordings,
   // keyed by recording id; revoked on unmount.
@@ -132,14 +139,19 @@ export function RecordingWorkspace({ api, preview }: Props) {
   const [error, setError] = useState('');
   const recordButton = useRef<HTMLButtonElement>(null);
   const stopButton = useRef<HTMLButtonElement>(null);
+  const saveAgainButton = useRef<HTMLButtonElement>(null);
   const newLectureButton = useRef<HTMLButtonElement>(null);
   const previousMode = useRef('idle');
   const mode = capture
     ? 'recording'
-    : selected?.status === 'processing'
-      ? 'processing'
-      : 'idle';
-  const duration = capture ? elapsed : (selected?.durationMs ?? 0);
+    : unsaved
+      ? 'unsaved'
+      : selected?.status === 'processing'
+        ? 'processing'
+        : 'idle';
+  const duration = capture
+    ? elapsed
+    : (unsaved?.details.durationMs ?? selected?.durationMs ?? 0);
   const job =
     transcribing && transcribing.recordingId === selected?.id
       ? transcribing
@@ -262,11 +274,13 @@ export function RecordingWorkspace({ api, preview }: Props) {
     const target =
       mode === 'recording'
         ? stopButton.current
-        : mode === 'processing'
-          ? newLectureButton.current
-          : selected
+        : mode === 'unsaved'
+          ? saveAgainButton.current
+          : mode === 'processing'
             ? newLectureButton.current
-            : recordButton.current;
+            : selected
+              ? newLectureButton.current
+              : recordButton.current;
     target?.focus();
   }, [mode, selected, busy]);
 
@@ -283,9 +297,11 @@ export function RecordingWorkspace({ api, preview }: Props) {
         caught instanceof MicrophoneError ||
           caught instanceof RecordingRejectedError
           ? caught.message
-          : caught instanceof AudioUploadError
-            ? `The recording could not be saved. ${caught.message}`
-            : 'The action could not be completed. Please retry.',
+          : caught instanceof AudioUploadError && caught.retryable
+            ? 'The recording could not be saved, but its audio is kept. Try saving again, or discard it.'
+            : caught instanceof AudioUploadError
+              ? `The recording could not be saved. ${caught.message}`
+              : 'The action could not be completed. Please retry.',
       );
     } finally {
       actionLock.current = false;
@@ -361,19 +377,27 @@ export function RecordingWorkspace({ api, preview }: Props) {
       captionerRef.current = null;
       const clip = await current.microphone.stop();
       captureRef.current = null;
+      const details = {
+        durationMs: clip.durationMs,
+        speechMs: clip.speechMs,
+        title: title.trim(),
+      };
       let recording: Recording;
       try {
-        recording = await current.upload.finish({
-          durationMs: clip.durationMs,
-          speechMs: clip.speechMs,
-          title: title.trim(),
-        });
+        recording = await current.upload.finish(details);
       } catch (caught) {
         captioner?.cancel();
+        const retryable =
+          caught instanceof AudioUploadError && caught.retryable;
+        // Anything else cannot be saved, so do not leave a partial file. A
+        // rejected recording was already discarded.
+        if (!retryable && !(caught instanceof RecordingRejectedError))
+          void current.upload.cancel();
         if (mounted.current) {
           setCapture(null);
           setLevel(0);
           setCaptions(null);
+          if (retryable) setUnsaved({ upload: current.upload, details });
         }
         throw caught;
       }
@@ -461,6 +485,23 @@ export function RecordingWorkspace({ api, preview }: Props) {
     void client?.setPreferences({ liveTranscript: checked }).then((result) => {
       if (!result.ok && mounted.current) setError(result.error.message);
     });
+  };
+
+  const saveAgain = () =>
+    perform(async () => {
+      if (!unsaved) return;
+      const recording = await unsaved.upload.finish(unsaved.details);
+      if (!mounted.current) return;
+      setUnsaved(null);
+      setHistory((previous) => [recording, ...previous]);
+      setSelected(recording);
+      void transcribe(recording);
+    });
+
+  const discardUnsaved = () => {
+    void unsaved?.upload.cancel();
+    setUnsaved(null);
+    setError('');
   };
 
   const cancel = () => {
@@ -663,7 +704,7 @@ export function RecordingWorkspace({ api, preview }: Props) {
               <span
                 className={cn(
                   'size-1.5 shrink-0 rounded-full',
-                  mode === 'recording'
+                  mode === 'recording' || mode === 'unsaved'
                     ? 'bg-destructive'
                     : mode === 'processing'
                       ? 'bg-lavender'
@@ -675,13 +716,15 @@ export function RecordingWorkspace({ api, preview }: Props) {
                 ? 'Loading workspace…'
                 : mode === 'recording'
                   ? 'Recording — microphone in use'
-                  : mode === 'processing'
-                    ? !job
-                      ? 'Processing lecture…'
-                      : download
-                        ? 'Loading speech model (model files download once)…'
-                        : 'Transcribing on this device…'
-                    : 'Idle — ready for a new lecture'}
+                  : mode === 'unsaved'
+                    ? 'Not saved — save it again or discard it'
+                    : mode === 'processing'
+                      ? !job
+                        ? 'Processing lecture…'
+                        : download
+                          ? 'Loading speech model (model files download once)…'
+                          : 'Transcribing on this device…'
+                      : 'Idle — ready for a new lecture'}
             </div>
           </div>
           {mode === 'recording' && (
@@ -746,6 +789,27 @@ export function RecordingWorkspace({ api, preview }: Props) {
                 >
                   <X />
                   Cancel recording
+                </Button>
+              </>
+            ) : mode === 'unsaved' ? (
+              <>
+                <Button
+                  ref={saveAgainButton}
+                  className="h-10 px-3.5"
+                  disabled={busy}
+                  onClick={saveAgain}
+                >
+                  <RotateCcw />
+                  Try saving again
+                </Button>
+                <Button
+                  variant="outline"
+                  className="h-10 px-3"
+                  disabled={busy}
+                  onClick={discardUnsaved}
+                >
+                  <X />
+                  Discard recording
                 </Button>
               </>
             ) : mode === 'processing' ? (

@@ -88,6 +88,23 @@ Electron grants all requests when no handler is set. `forge.config.mts` sets
 recording row is created. If storage rejects a chunk, recording stops and
 an error is shown rather than capturing audio that cannot be saved.
 
+If only the final save (`finalizeAudio`) fails, every chunk is still on disk:
+main moves the audio back to its partial file. The recorder then shows **Not
+saved** with **Try saving again**, which calls `finalizeAudio` again, and
+**Discard recording**, which calls `cancelAudio`. Start and history stay
+disabled until one is chosen. Any other storage failure, including the last
+chunk failing as recording stops, deletes the partial file. Closing Catch
+while a recording is unsaved leaves its partial file for #10's startup
+recovery.
+
+Verified on Windows 11 on November 3, 2026, in `npm start`. A PowerShell
+process held the partial file open without delete sharing, as an antivirus
+scan can. Stop showed **Not saved**, with focus on **Try saving again** and the
+140,385-byte partial file kept. Trying again while the file was still held
+failed the same way. Once it was released, trying again saved the recording:
+the file was renamed to `.webm` and decoded to 17.28 seconds. In a second
+recording, **Discard recording** deleted the partial file and added no row.
+
 After Stop the audio is read back with `readAudio` in ranges of at most
 4 MB, for playback and transcription. The result is saved with
 `updateRecording` at the recording's revision (`ready` with the transcript,
