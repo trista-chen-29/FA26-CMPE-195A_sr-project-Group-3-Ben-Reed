@@ -2,6 +2,7 @@ import { expect, it, vi } from 'vitest';
 import { TranscriptionError } from './protocol';
 import {
   createWhisperEngine,
+  wasmThreads,
   type Asr,
   type EngineDeps,
 } from './whisper-engine';
@@ -224,3 +225,17 @@ it('maps inference errors without leaking their message', async () => {
     1,
   );
 });
+
+it.each([
+  [16, true, 4],
+  [8, true, 4],
+  [4, true, 2],
+  [2, true, 1],
+  [1, true, 1],
+  [16, false, 1],
+])(
+  'uses WASM threads for %i CPUs, isolated=%s: %i',
+  (cpus, isolated, threads) => {
+    expect(wasmThreads(cpus, isolated)).toBe(threads);
+  },
+);

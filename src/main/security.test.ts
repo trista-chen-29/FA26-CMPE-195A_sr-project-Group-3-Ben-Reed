@@ -23,18 +23,24 @@ describe('isTrustedRendererUrl', () => {
     expect(isTrustedRendererUrl('not a URL', entry)).toBe(false);
   });
 
-  it('allows only the packaged renderer file', () => {
-    const entry = 'file:///Applications/Catch/resources/renderer/index.html';
+  it('allows only the packaged renderer page', () => {
+    const entry = 'app://catch/index.html';
 
     expect(isTrustedRendererUrl(`${entry}#workspace`, entry)).toBe(true);
-    expect(
-      isTrustedRendererUrl(
-        'file:///Applications/Catch/resources/renderer/other.html',
-        entry,
-      ),
-    ).toBe(false);
-    expect(isTrustedRendererUrl('file:///private/tmp/index.html', entry)).toBe(
-      false,
-    );
+    expect(isTrustedRendererUrl('app://catch/other.html', entry)).toBe(false);
+    expect(isTrustedRendererUrl('app://evil/index.html', entry)).toBe(false);
+  });
+
+  it('does not treat opaque-origin URLs as the packaged renderer', () => {
+    const entry = 'app://catch/index.html';
+
+    // All of these have the origin 'null', just like the entry URL.
+    for (const url of [
+      'data:text/html,<script>1</script>',
+      'file:///private/tmp/index.html',
+      'about:blank',
+      'custom://catch/index.html',
+    ])
+      expect(isTrustedRendererUrl(url, entry)).toBe(false);
   });
 });

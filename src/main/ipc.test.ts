@@ -32,9 +32,9 @@ import { registerIpc } from './ipc';
 import { type CatchStore } from './storage/store';
 
 const validId = 'recording-0001';
-const rendererEntryUrl = 'file:///catch/index.html';
+const rendererEntryUrl = 'app://catch/index.html';
 
-function trustedEvent(url = 'file:///catch/index.html') {
+function trustedEvent(url = rendererEntryUrl) {
   const frame = { url };
   return { sender: { mainFrame: frame }, senderFrame: frame };
 }
@@ -135,7 +135,7 @@ describe('registerIpc', () => {
     registerIpc(store, rendererEntryUrl);
     await expect(
       handler(channels.getRecording)(
-        trustedEvent('file:///private/tmp/untrusted.html'),
+        trustedEvent('app://catch/untrusted.html'),
         validId,
       ),
     ).resolves.toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });

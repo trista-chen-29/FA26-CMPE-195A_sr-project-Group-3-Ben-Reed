@@ -1,3 +1,5 @@
+import { appScheme } from './app-protocol';
+
 export function isTrustedRendererUrl(
   candidateUrl: string,
   rendererEntryUrl: string,
@@ -6,9 +8,11 @@ export function isTrustedRendererUrl(
     const candidate = new URL(candidateUrl);
     const rendererEntry = new URL(rendererEntryUrl);
 
-    if (rendererEntry.protocol === 'file:') {
+    // Node reports every custom-scheme URL's origin as 'null', the same as
+    // data: and file: URLs, so an origin comparison would trust all of them.
+    if (rendererEntry.protocol === `${appScheme}:`) {
       return (
-        candidate.protocol === 'file:' &&
+        candidate.protocol === rendererEntry.protocol &&
         candidate.host === rendererEntry.host &&
         candidate.pathname === rendererEntry.pathname
       );

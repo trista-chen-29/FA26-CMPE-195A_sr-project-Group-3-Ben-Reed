@@ -3,9 +3,9 @@ import path from 'path';
 import react from '@vitejs/plugin-react';
 import tailwindcss from '@tailwindcss/vite';
 
-// Packaged builds load index.html from file://, where only a <meta> policy
-// applies (Electron security checklist, item 7). Development skips it because
-// Vite's dev server injects inline scripts for hot reload.
+// Packaged builds get the policy as a <meta> tag (Electron security checklist,
+// item 7). It covers the page, not workers. Development skips it because Vite's
+// dev server injects inline scripts for hot reload.
 const contentSecurityPolicy = [
   "default-src 'self'",
   'media-src blob:', // recorded audio plays from object URLs
@@ -34,5 +34,12 @@ export default defineConfig({
       ],
     },
   ],
+  // Matches src/main/app-protocol.ts, so dev is cross-origin isolated too.
+  server: {
+    headers: {
+      'Cross-Origin-Opener-Policy': 'same-origin',
+      'Cross-Origin-Embedder-Policy': 'require-corp',
+    },
+  },
   resolve: { alias: { '@': path.resolve(__dirname, './src') } },
 });

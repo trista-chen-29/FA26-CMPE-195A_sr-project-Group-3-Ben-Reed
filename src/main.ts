@@ -1,11 +1,26 @@
-import { app, BrowserWindow, session } from 'electron';
+import {
+  app,
+  BrowserWindow,
+  net,
+  powerSaveBlocker,
+  protocol,
+  session,
+} from 'electron';
 import path from 'node:path';
-import { pathToFileURL } from 'node:url';
 import started from 'electron-squirrel-startup';
+import {
+  appEntryUrl,
+  appScheme,
+  appSchemePrivileges,
+  createAppHandler,
+} from './main/app-protocol';
 import { installPermissionHandlers } from './main/permissions';
 
 import { registerIpc } from './main/ipc';
-import { acquireSingleInstanceLock } from './main/lifecycle';
+import {
+  acquireSingleInstanceLock,
+  showExistingWindow,
+} from './main/lifecycle';
 import { isTrustedRendererUrl } from './main/security';
 import { CatchStore } from './main/storage/store';
 
@@ -20,8 +35,10 @@ const rendererFile = path.join(
   __dirname,
   `../renderer/${MAIN_WINDOW_VITE_NAME}/index.html`,
 );
-const rendererEntryUrl =
-  MAIN_WINDOW_VITE_DEV_SERVER_URL ?? pathToFileURL(rendererFile).toString();
+const rendererEntryUrl = MAIN_WINDOW_VITE_DEV_SERVER_URL ?? appEntryUrl;
+
+// Must run before the app is ready.
+protocol.registerSchemesAsPrivileged([appSchemePrivileges]);
 
 // Chromium enables WebGPU on Linux only for a few Intel and NVIDIA setups.
 // Without these, Whisper gets no adapter (or the CPU-bound SwiftShader
@@ -55,11 +72,7 @@ const createWindow = () => {
   });
 
   // and load the index.html of the app.
-  if (MAIN_WINDOW_VITE_DEV_SERVER_URL) {
-    mainWindow.loadURL(MAIN_WINDOW_VITE_DEV_SERVER_URL);
-  } else {
-    mainWindow.loadFile(rendererFile);
-  }
+  mainWindow.loadURL(rendererEntryUrl);
 };
 
 // This method will be called when Electron has finished
@@ -67,13 +80,35 @@ const createWindow = () => {
 // Some APIs can only be used after this event occurs.
 if (!started && isPrimaryInstance) {
   app.whenReady().then(async () => {
-    const store = await CatchStore.open(app.getPath('userData'));
+    // An idle laptop would otherwise sleep partway through a 75-minute
+    // lecture. 'prevent-app-suspension' still lets the screen turn off.
+    // ponytail: a recording abandoned by a crashed window keeps the computer
+    // awake until Catch quits; #10's startup recovery owns those recordings.
+    let sleepBlocker: number | undefined;
+    const store = await CatchStore.open(app.getPath('userData'), {
+      onRecordingChange: (recording) => {
+        if (sleepBlocker !== undefined) powerSaveBlocker.stop(sleepBlocker);
+        sleepBlocker = recording
+          ? powerSaveBlocker.start('prevent-app-suspension')
+          : undefined;
+      },
+    });
+    if (!MAIN_WINDOW_VITE_DEV_SERVER_URL)
+      protocol.handle(
+        appScheme,
+        createAppHandler(path.dirname(rendererFile), (fileUrl) =>
+          net.fetch(fileUrl),
+        ),
+      );
     registerIpc(store, rendererEntryUrl);
     installPermissionHandlers(
       session.defaultSession,
       MAIN_WINDOW_VITE_DEV_SERVER_URL,
     );
     createWindow();
+    app.on('second-instance', () =>
+      showExistingWindow(BrowserWindow.getAllWindows()[0]),
+    );
 
     // On OS X it's common to re-create a window in the app when the
     // dock icon is clicked and there are no other windows open.

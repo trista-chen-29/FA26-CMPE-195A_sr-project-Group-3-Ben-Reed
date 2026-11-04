@@ -63,6 +63,11 @@ type PersistDatabase = (data: Uint8Array, paths: StoragePaths) => Promise<void>;
 
 type CatchStoreOptions = {
   persistDatabase?: PersistDatabase;
+  /**
+   * Called with true when a recording starts and with whether any is still
+   * in progress whenever one ends, so main can keep the computer awake.
+   */
+  onRecordingChange?: (recording: boolean) => void;
 };
 
 /**
@@ -103,6 +108,7 @@ export class CatchStore {
     readonly paths: StoragePaths,
     private readonly partials = new Map<string, PartialAudio>(),
     private readonly persistDatabase: PersistDatabase = writeDatabaseFile,
+    private readonly onRecordingChange?: (recording: boolean) => void,
   ) {}
 
   private writeTail: Promise<unknown> = Promise.resolve();
@@ -134,6 +140,7 @@ export class CatchStore {
       paths,
       new Map(),
       options.persistDatabase,
+      options.onRecordingChange,
     );
     store.migrate();
     await store.persist();
@@ -295,6 +302,7 @@ export class CatchStore {
       startedAt: input.startedAt,
       timeZone: input.timeZone,
     });
+    this.onRecordingChange?.(true);
     return { recordingId };
   }
 
@@ -367,12 +375,14 @@ export class CatchStore {
         } catch {
           // Keep the completed audio at its final path for startup recovery.
           this.partials.delete(input.recordingId);
+          this.onRecordingChange?.(this.partials.size > 0);
         }
       }
       if (error instanceof StorageError) throw error;
       throw new StorageError('STORAGE_FAILED', 'Recording could not be saved.');
     }
     this.partials.delete(input.recordingId);
+    this.onRecordingChange?.(this.partials.size > 0);
     const recording = await this.getRecording(input.recordingId);
     if (!recording)
       throw new StorageError('STORAGE_FAILED', 'Recording could not be saved.');
@@ -387,6 +397,7 @@ export class CatchStore {
     await this.enqueueWrite(async () => {
       const partial = this.partials.get(id);
       this.partials.delete(id);
+      this.onRecordingChange?.(this.partials.size > 0);
       if (partial) await rm(partial.path, { force: true });
     });
   }

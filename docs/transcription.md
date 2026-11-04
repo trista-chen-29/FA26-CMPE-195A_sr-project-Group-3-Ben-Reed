@@ -59,10 +59,32 @@ On Linux, `main.ts` adds `--enable-unsafe-webgpu` and
 `--enable-features=Vulkan`. Without both, Chromium offers no adapter or only
 SwiftShader on most GPUs. macOS and Windows enable WebGPU by default.
 
+## Multi-threaded WASM
+
+WASM threads need `SharedArrayBuffer`, which requires cross-origin isolation:
+COOP `same-origin` and COEP `require-corp` response headers. `file://` responses
+cannot carry them, and adding them with `webRequest.onHeadersReceived` did not
+isolate the page and stopped the model from starting. So the packaged renderer
+is served from a privileged `app://catch/` scheme (`src/main/app-protocol.ts`)
+that sets the headers on every response and refuses paths outside the renderer
+directory. The Vite dev server sets the same headers. `wasmThreads` then uses
+half the logical CPUs, up to 4, and one thread if the page is not isolated.
+
+Node reports every custom-scheme URL's origin as `null`, the same as `data:` and
+`file:` URLs, so the IPC and permission checks compare the scheme, host and path
+rather than origins. Moving to a new origin means the model downloads once more
+for an existing install; recordings in main-process storage are unaffected.
+
+Measured November 3, 2026, in the packaged Linux app on a Ryzen 7 9800X3D with
+`--disable-gpu`, using a 31.5 s espeak clip: Stop to transcript fell from 7.6 s
+to 2.8 s, the renderer used 3.8 cores during that pass, and live captions read
+about 0.6–1.5 s behind instead of 1.8–3.7 s. WebGPU stayed at 1.8 s. Offline use
+from the cache still worked. macOS, Windows and laptop CPUs are unverified.
+
 ## Offline use
 
 - Model files are cached with the browser Cache API (`transformers-cache`),
-  per origin: the dev server and the packaged `file://` app have separate
+  per origin: the dev server and the packaged `app://catch` app have separate
   caches.
 - Transformers.js would load the ONNX runtime
   (`ort-wasm-simd-threaded.asyncify.{mjs,wasm}`, ~27 MB) from a CDN. The worker

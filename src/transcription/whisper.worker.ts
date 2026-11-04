@@ -5,7 +5,12 @@ import { env, pipeline } from '@huggingface/transformers';
 import ortMjs from 'onnxruntime-web/ort-wasm-simd-threaded.asyncify.mjs?url';
 import ortWasm from 'onnxruntime-web/ort-wasm-simd-threaded.asyncify.wasm?url';
 import { TranscriptionError, type FromWorker, type ToWorker } from './protocol';
-import { createWhisperEngine, WHISPER_MODEL, type Asr } from './whisper-engine';
+import {
+  createWhisperEngine,
+  wasmThreads,
+  WHISPER_MODEL,
+  type Asr,
+} from './whisper-engine';
 
 // Model files come from the Hugging Face Hub and are cached by the browser
 // Cache API. The ONNX runtime itself is bundled: by default Transformers.js
@@ -14,7 +19,13 @@ env.allowLocalModels = false;
 const onnx = env.backends.onnx as {
   wasm?: { wasmPaths?: unknown; numThreads?: number };
 };
-if (onnx.wasm) onnx.wasm.wasmPaths = { mjs: ortMjs, wasm: ortWasm };
+if (onnx.wasm) {
+  onnx.wasm.wasmPaths = { mjs: ortMjs, wasm: ortWasm };
+  onnx.wasm.numThreads = wasmThreads(
+    navigator.hardwareConcurrency,
+    self.crossOriginIsolated,
+  );
+}
 
 const post = (message: FromWorker) => self.postMessage(message);
 
