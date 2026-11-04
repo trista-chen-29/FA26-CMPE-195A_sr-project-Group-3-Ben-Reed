@@ -1,6 +1,7 @@
 # Catch
 
-A privacy-first desktop app that transcribes lectures into notes and actionable items.
+A privacy-first desktop app that records lectures, transcribes them on-device,
+and helps students keep track of what comes next.
 
 ## Team
 
@@ -11,51 +12,73 @@ A privacy-first desktop app that transcribes lectures into notes and actionable 
 | Emily Thach | [@codebyemily](https://github.com/codebyemily)                   | emily.thach01@sjsu.edu |
 | Wesley Wong | [@weslayer](https://github.com/weslayer)                         | wesley.wong@sjsu.edu   |
 
-**Advisor:** [Ben Reed](ben.reed@sjsu.edu)
+**Advisor:** [Ben Reed](mailto:ben.reed@sjsu.edu)
 
 ---
 
 ## Problem Statement
 
-[2-3 sentences describing the problem you're solving and why it matters]
+Students can miss assignment details and important context while balancing
+listening, note-taking, and other responsibilities during a lecture. Cloud
+recording tools can also create privacy concerns for classroom content.
 
 ## Solution
 
-[2-3 sentences describing your solution approach]
+Catch is a local-first Electron application. The current app records audio
+after explicit consent, saves it on the device, and uses a local Whisper model
+for live and final transcription. The pilot goal is to turn that transcript
+into an editable, saved task list that students can verify before relying on.
 
 ### Key Features
 
-- Feature 1
-- Feature 2
-- Feature 3
+- Intentional recording with consent, a timer, level meter, Stop, and Cancel.
+- On-device Whisper transcription with WebGPU and multi-threaded WASM paths.
+- Local SQLite metadata and audio-file storage behind validated IPC.
+- Saved recording history plus a separate notebook and manual to-do workspace.
+- No Catch server, telemetry, analytics, or upload of lecture content.
 
 ---
 
 ## Demo
 
-[Link to demo video or GIF]
+See the [demo guide](docs/demo.md) for a synthetic-content walkthrough and the
+remaining pilot-demo limitations.
 
-**Live Demo:** [URL if deployed]
+![Current Catch walkthrough](docs/demo/current-workspace.gif)
+
+**Live Demo:** Not deployed. Catch runs as a local desktop application.
 
 ---
 
 ## Screenshots
 
-| Feature     | Screenshot                                   |
-| ----------- | -------------------------------------------- |
-| [Feature 1] | ![Screenshot](docs/screenshots/feature1.png) |
-| [Feature 2] | ![Screenshot](docs/screenshots/feature2.png) |
+| Feature           | Screenshot                                                       |
+| ----------------- | ---------------------------------------------------------------- |
+| Recording consent | ![Recording consent](docs/screenshots/recording-consent.jpg)     |
+| Active recording  | ![Recording workspace](docs/screenshots/recording-workspace.jpg) |
+| Notebook          | ![Notebook dashboard](docs/screenshots/notebook-dashboard.jpg)   |
+| Editable session  | ![Editable session](docs/screenshots/session-editor.jpg)         |
+| Manual to-do list | ![To-do list](docs/screenshots/todo-list.jpg)                    |
+
+Captured November 4, 2026, from `main` with an isolated `Demo student` profile
+and Chromium's fake media device. No real lecture or microphone content appears
+in these assets.
 
 ---
 
 ## Tech Stack
 
-| Category   | Technology |
-| ---------- | ---------- |
-| Frontend   |            |
-| Backend    |            |
-| Database   |            |
-| Deployment |            |
+| Category           | Technology                                        |
+| ------------------ | ------------------------------------------------- |
+| Desktop / frontend | Electron, React, TypeScript, Tailwind CSS, shadcn |
+| Build              | Electron Forge and Vite                           |
+| Local data         | SQLite through `sql.js` and local audio files     |
+| Transcription      | Transformers.js and `whisper-base.en`             |
+| Validation         | zod schemas and a typed preload/IPC boundary      |
+| Quality            | Vitest, Testing Library, oxlint, and oxfmt        |
+
+Exact versions are recorded in `package.json` and `package-lock.json`. See the
+[architecture guide](docs/architecture.md) for the process and data flow.
 
 ---
 
@@ -63,124 +86,117 @@ A privacy-first desktop app that transcribes lectures into notes and actionable 
 
 ### Prerequisites
 
-- Node.js 24 (pinned in `.nvmrc`; run `nvm use 24` — Node 22.12+ also works)
+- Git
+- Node.js 24 (pinned in `.nvmrc`; Node.js 22.12 or newer is accepted by the
+  current package engine)
+- npm
 
 ### Installation
 
 ```bash
-# Clone the repository
 git clone https://github.com/SJSU-CMPE-195/FA26-CMPE-195A_sr-project-Group-3-Ben-Reed.git catch
 cd catch
-
-# Install dependencies from the lockfile
+nvm use
 npm ci
 ```
+
+See the [installation guide](docs/installation.md) for packaging and platform
+limitations.
 
 ### Running Locally
 
 ```bash
-# Development mode
-npm run start
-
+npm start
 ```
 
-### Notebook UI preview
-
-The app opens in the issue #2 recording workspace preview with shared sample
-transcript, tasks and history, and first-run recording consent. The minimum
-supported desktop window is 720 × 600 pixels. See the
-[workspace review checklist](docs/workspace-consent.md).
-
-The Electron app includes a notebook dashboard with a sage and cream palette, lined paper, pastel course cards, and a sticky-note to-do list. Use `npm run start` to open it.
-
-You can create sessions, edit and export notes, search and filter by course, add and complete to-dos, and personalize your workspace name in Settings. Notes and to-dos are saved in local browser storage on this device. The initial lectures and tasks are labeled sample content. Audio recording, transcription, and automatic task extraction are not connected yet.
-
-Run `npm run typecheck` to check TypeScript and `npm run package` to build the desktop application.
+Opening Catch does not start the microphone. Review the disclosure and obtain
+permission before intentionally starting a recording.
 
 ### Running Tests
 
 ```bash
-npm test            # Vitest: *.test.ts in node, *.test.tsx in happy-dom
-npm run typecheck   # tsc --noEmit, includes tests
+npm test
+npm run typecheck
+npm run lint
+npm run package
 ```
 
-Tests need no microphone, Electron window or model download. Component tests can use `createMockApi()` from `src/shared/mock-api.ts` in place of `window.api`.
-
-### Continuous Integration
-
-`.github/workflows/ci.yml` runs `npm ci`, `npm test`, `npm run typecheck` and `npm run package` on pushes to `main` and on every pull request. Any failing step fails the run. To make it a merge gate, add the **`check`** status to `main`'s branch protection rules.
-
-### Shared contracts
-
-`src/shared/contracts.ts` defines recordings, tasks, preferences, diagnostics and transcription types as zod schemas; `src/shared/api.ts` defines `window.api` and its IPC channels. Main must validate every IPC payload with these schemas, and every API call resolves to `{ ok, value } | { ok, error: { code, message } }` rather than throwing.
+`npm run package` creates an unpacked app for the host OS; it does not prove an
+installer is signed, notarized, or verified on all supported platforms.
 
 ---
 
 ## API Reference
 
-<details>
-<summary>Click to expand API endpoints</summary>
+Catch has no HTTP API. `src/preload.ts` exposes a narrow typed `window.api`, and
+Electron main validates the sender and every payload before accessing local
+data.
 
-| Method | Endpoint            | Description         |
-| ------ | ------------------- | ------------------- |
-| GET    | `/api/resource`     | Get all resources   |
-| GET    | `/api/resource/:id` | Get resource by ID  |
-| POST   | `/api/resource`     | Create new resource |
-| PUT    | `/api/resource/:id` | Update resource     |
-| DELETE | `/api/resource/:id` | Delete resource     |
+| Area                | Methods                                                                  |
+| ------------------- | ------------------------------------------------------------------------ |
+| Recordings          | `listRecordings`, `getRecording`, `updateRecording`, `deleteRecording`   |
+| Audio               | `beginAudio`, `appendAudio`, `finalizeAudio`, `cancelAudio`, `readAudio` |
+| Preferences/storage | `getPreferences`, `setPreferences`, `getStorageInfo`, `revealStorage`    |
+| OS / diagnostics    | `requestMicrophoneAccess`, `logDiagnostic`                               |
 
-</details>
+Contracts and channel names live in `src/shared/`. See
+[local storage and IPC](docs/storage.md) for validation and persistence details.
 
 ---
 
 ## Project Structure
 
-```
-.
-├── [folder]/           # Description
-├── src/                # Source code files
-├── tests/              # Test files
-├── docs/               # Documentation files
-└── README.md
+```text
+src/
+  main.ts, main/       Electron lifecycle, security, IPC, and local storage
+  preload.ts           Narrow renderer bridge
+  renderer.tsx         React entry point
+  app.tsx              Navigation, notebook, and manual to-dos
+  workspace/           Consent, recording, transcript, and history UI
+  audio/               Capture, decoding, and segmentation
+  transcription/       Local Whisper worker, client, and live captions
+  shared/              Typed contracts, API channels, and mocks
+  components/ui/       shadcn/Base UI components
+docs/                  Setup, architecture, privacy, demo, and evidence
+forge.config.mts       Electron packaging and security fuses
+vite.*.config.mts      Main, preload, and renderer builds
 ```
 
 ---
 
 ## Contributing
 
-1. Create a feature branch (`git checkout -b feature/amazing-feature`)
-2. Commit your changes (`git commit -m 'Add amazing feature'`)
-3. Push to the branch (`git push origin feature/amazing-feature`)
-4. Open a Pull Request
+Read [AGENTS.md](AGENTS.md) and the
+[contributor guide](docs/contributing.md). Keep each pull request focused on one
+issue or checklist section, use synthetic fixtures, and record the checks and
+limitations reviewers need.
 
 ### Branch Naming
 
-- `feature/` - New features
-- `fix/` - Bug fixes
-- `docs/` - Documentation updates
-- `refactor/` - Code refactoring
+- `feature/` — new features
+- `fix/` — bug fixes
+- `docs/` — documentation updates
+- `refactor/` — code refactoring
 
 ### Commit Messages
 
-Use clear, descriptive commit messages:
-
-- `Add user authentication endpoint`
-- `Fix database connection timeout issue`
-- `Update README with setup instructions`
+Use an imperative summary and reference the issue, for example:
+`Add chunked audio persistence (#3)`.
 
 ---
 
 ## Acknowledgments
 
-- [Resource/Library/Person]
-- [Resource/Library/Person]
+Thanks to SJSU CMPE 195A/B, advisor Ben Reed, and the open-source projects used
+to build Catch.
 
 ---
 
 ## License
 
-This project is licensed under the <FILL IN> License - see the [LICENSE](LICENSE) file for details.
+The team has not yet recorded an approved license decision. The current
+`LICENSE` file is empty and does not grant a project license.
 
 ---
 
-_CMPE 195A/B - Senior Design Project | San José State University_
+_CMPE 195A/B — Senior Design Project | San José State University_

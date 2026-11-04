@@ -289,4 +289,22 @@ describe('CatchStore', () => {
     await store.cancelAudio(recordingId);
     expect(await store.listRecordings()).toEqual([]);
   });
+
+  it('reports when a recording starts and when the last one ends', async () => {
+    const changes: boolean[] = [];
+    const store = await CatchStore.open(await temporaryDirectory(), {
+      onRecordingChange: (recording) => changes.push(recording),
+    });
+    await recording(store);
+    const begin = {
+      mimeType: 'audio/webm',
+      startedAt: 1_760_000_000_000,
+      timeZone: 'UTC',
+    };
+    const first = await store.beginAudio(begin);
+    const second = await store.beginAudio(begin);
+    await store.cancelAudio(first.recordingId);
+    await store.cancelAudio(second.recordingId);
+    expect(changes).toEqual([true, false, true, true, true, false]);
+  });
 });

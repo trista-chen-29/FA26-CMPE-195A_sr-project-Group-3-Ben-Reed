@@ -219,11 +219,44 @@ it('maps RMS to a 0-1 level over a 60 dB range', () => {
   expect(levelFromSamples(new Float32Array(8).fill(0.1))).toBeCloseTo(2 / 3);
 });
 
-it('skips the PCM tap when live captions are off', async () => {
+it('taps PCM to measure speech even with live captions off', async () => {
   await startMicrophone();
-  expect(FakeAudioContext.last.options).toBeUndefined();
-  expect(FakeAudioContext.last.audioWorklet.addModule).not.toHaveBeenCalled();
-  expect(FakeWorkletNode.last).toBeUndefined();
+  expect(FakeAudioContext.last.options).toEqual({ sampleRate: 16_000 });
+  expect(FakeAudioContext.last.audioWorklet.addModule).toHaveBeenCalledOnce();
+  expect(FakeWorkletNode.last?.name).toBe('pcm-tap');
+});
+
+// Synthetic 16 kHz fixtures. Noise is a fixed pseudo-random sequence; speech
+// is word-like tone bursts (240 ms on, 60 ms off), whose gaps let the noise
+// floor settle beneath it as it does between real words.
+const noise = (i: number) => (Math.sin(i * 12.9898) * 43_758.5453) % 1;
+const word = (i: number) =>
+  i % 4800 < 3840 ? Math.sin((2 * Math.PI * 220 * i) / 16_000) : 0;
+
+async function speechIn(seconds: number, sampleAt: (i: number) => number) {
+  const capture = await startMicrophone();
+  for (let block = 0; block < seconds * 10; block++)
+    FakeWorkletNode.last!.emit(
+      Float32Array.from({ length: 1600 }, (_, i) => sampleAt(block * 1600 + i)),
+    );
+  return (await capture.stop()).speechMs;
+}
+
+it.each([
+  ['silence', () => 0],
+  ['low hiss', (i: number) => 0.0005 * noise(i)],
+  ['a steady fan', (i: number) => 0.02 * noise(i)],
+])('hears no speech in %s', async (_, sampleAt) => {
+  expect(await speechIn(5, sampleAt)).toBe(0);
+});
+
+it.each([
+  // About 0.0035 RMS: too quiet for the live captions' 0.006 minimum.
+  ['quiet, distant speech', (i: number) => 0.005 * word(i) + 0.0003 * noise(i)],
+  ['speech over a fan', (i: number) => 0.05 * word(i) + 0.01 * noise(i)],
+])('hears %s', async (_, sampleAt) => {
+  // The bursts are on for 80% of the 5 seconds.
+  expect(await speechIn(5, sampleAt)).toBeGreaterThan(3000);
 });
 
 it('taps 16 kHz PCM blocks for live captions until stop', async () => {

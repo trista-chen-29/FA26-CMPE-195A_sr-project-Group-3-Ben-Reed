@@ -65,7 +65,9 @@ processing is tuned for a headset; with a distant lecturer it gates the gaps
 between words, which made live captions cut mid-sentence, and Whisper is
 trained on unprocessed audio. `MediaRecorder` records Opus at 64 kbps in 1-second chunks, using the first
 type `isTypeSupported` accepts that also passes `AudioMimeType`. An
-`AnalyserNode` drives the level meter, mapping −60 to 0 dBFS onto 0 to 1.
+`AnalyserNode` drives the level meter, mapping −60 to 0 dBFS onto 0 to 1. A
+16 kHz `AudioWorklet` tap measures speech on every recording (see "Rejecting
+empty recordings") and feeds live captions when they are on.
 Stop, Cancel, unmount and failed starts stop every track and close the
 `AudioContext`. A lost device stops the recording, keeps the audio, and shows
 an error. Permission, missing-device and busy-device failures map to
@@ -84,8 +86,7 @@ Electron grants all requests when no handler is set. `forge.config.mts` sets
 `finalizeAudio` on Stop, which creates the recording with status
 `processing`. Cancel, unmount and a failed start call `cancelAudio`, so no
 recording row is created. If storage rejects a chunk, recording stops and
-an error is shown rather than capturing audio that cannot be saved; a
-recording with no audio is discarded instead of finalized.
+an error is shown rather than capturing audio that cannot be saved.
 
 After Stop the audio is read back with `readAudio` in ranges of at most
 4 MB, for playback and transcription. The result is saved with
@@ -101,6 +102,46 @@ transcript, and both survived a reload.
 
 Known limitation: Chromium's MediaRecorder WebM output has no duration
 metadata, so the player shows no total length.
+
+### Rejecting empty recordings (#3)
+
+Stop discards a recording instead of saving it when it is below any minimum
+in `minimumRecording` (`src/workspace/audio-upload.ts`). It calls
+`cancelAudio`, so no recording row is created and the partial file is
+deleted; the microphone was already released by Stop.
+
+| Minimum    | Value       | Source                                       |
+| ---------- | ----------- | -------------------------------------------- |
+| Duration   | 800 ms      | the previous implementation's starting point |
+| Audio size | 1,000 bytes | the previous implementation's starting point |
+| Speech     | 300 ms      | anywhere in the recording                    |
+
+Speech is measured while recording, with or without live captions. Each
+100 ms block from the tap is split into 20 ms frames. A frame is speech at or
+above three times the room's noise floor (the 10th-percentile frame of the
+last 10 seconds), and never below 0.001 RMS (−60 dBFS, the level meter's
+zero). Live captions use 0.006 instead. The rejection minimum is lower because
+a rejected recording is deleted: quiet, distant speech must still count, and
+only a recording with no speech at all is discarded. Tests cover silence, low
+hiss, a steady fan, quiet speech at about 0.0035 RMS and speech over a fan.
+
+The user sees "That recording was too short to keep, so nothing was saved."
+or "No speech was heard, so nothing was saved. Check that the right
+microphone is connected and not muted, then try again."
+
+Verified on Windows 11 on November 3, 2026, in `npm start` with a throwaway
+profile (`--user-data-dir`). Chromium's `--use-fake-device-for-media-stream`
+and `--use-file-for-fake-audio-capture` fed synthetic WAV files in place of
+the microphone:
+
+- A 0.5-second recording showed the too-short message.
+- Four seconds of a silent file showed the no-speech message.
+- Four seconds of quiet, word-like tone bursts (about 0.0035 RMS) were saved
+  as a 32,285-byte `.webm` that decodes to 3.96 seconds. The full pass's own
+  speech gate (0.006) treats that audio as silence, so its transcript reads
+  "No speech detected", but the audio is kept.
+
+The rejected recordings added no row and left no file in `recordings/`.
 
 ## Review
 

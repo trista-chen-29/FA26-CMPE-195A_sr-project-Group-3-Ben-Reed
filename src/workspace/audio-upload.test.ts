@@ -1,14 +1,21 @@
 import { expect, it, vi } from 'vitest';
 import { fail, ok } from '../shared/contracts';
 import { createMockApi } from '../shared/mock-api';
-import { AudioUpload, readRecordingAudio } from './audio-upload';
+import {
+  AudioUpload,
+  minimumRecording,
+  readRecordingAudio,
+  RecordingRejectedError,
+} from './audio-upload';
 
 const begin = {
   mimeType: 'audio/webm;codecs=opus',
   startedAt: 1_760_000_000_000,
   timeZone: 'America/Los_Angeles',
 };
-const chunk = (text: string) => new Blob([text]);
+// 1000 bytes or more, so finish() keeps a recording of one chunk.
+const chunk = (text: string) => new Blob([text.repeat(250)]);
+const lecture = { durationMs: 1000, speechMs: 1000, title: 'Lecture' };
 
 it('streams chunks in order and finalizes a stored recording', async () => {
   const api = createMockApi();
@@ -17,10 +24,7 @@ it('streams chunks in order and finalizes a stored recording', async () => {
   upload.append(chunk('head'));
   upload.append(chunk('-middle'));
   upload.append(chunk('-tail'));
-  const recording = await upload.finish({
-    durationMs: 3200.4,
-    title: 'Lecture',
-  });
+  const recording = await upload.finish({ ...lecture, durationMs: 3200.4 });
 
   expect(append.mock.calls.map(([input]) => input.seq)).toEqual([0, 1, 2]);
   expect(recording).toMatchObject({
@@ -28,10 +32,12 @@ it('streams chunks in order and finalizes a stored recording', async () => {
     durationMs: 3200,
     status: 'processing',
     revision: 0,
-    audio: { mimeType: begin.mimeType, byteLength: 16 },
+    audio: { mimeType: begin.mimeType, byteLength: 4000 },
   });
   const blob = await readRecordingAudio(api, recording);
-  expect(await blob.text()).toBe('head-middle-tail');
+  expect(await blob.text()).toBe(
+    ['head', '-middle', '-tail'].map((text) => text.repeat(250)).join(''),
+  );
   expect(blob.type).toBe(begin.mimeType);
 });
 
@@ -46,11 +52,11 @@ it('waits for a slow begin before appending', async () => {
   });
   const append = vi.spyOn(api, 'appendAudio');
   const upload = new AudioUpload(api, begin);
-  upload.append(chunk('a'));
+  upload.append(chunk('head'));
   await Promise.resolve();
   expect(append).not.toHaveBeenCalled();
   release();
-  await upload.finish({ durationMs: 1000, title: 'Lecture' });
+  await upload.finish(lecture);
   expect(append).toHaveBeenCalledOnce();
 });
 
@@ -67,9 +73,7 @@ it('reports a rejected chunk once and refuses to finalize', async () => {
   // Mid-recording, so the caller can stop capturing.
   await vi.waitFor(() => expect(onError).toHaveBeenCalledOnce());
   upload.append(chunk('c'));
-  await expect(
-    upload.finish({ durationMs: 1000, title: 'Lecture' }),
-  ).rejects.toMatchObject({
+  await expect(upload.finish(lecture)).rejects.toMatchObject({
     error: { code: 'STORAGE_FAILED', message: 'Disk full' },
   });
   expect(onError).toHaveBeenCalledOnce();
@@ -84,20 +88,50 @@ it('reports a failed begin', async () => {
   const onError = vi.fn();
   const upload = new AudioUpload(api, begin, onError);
   await vi.waitFor(() => expect(onError).toHaveBeenCalledOnce());
-  await expect(
-    upload.finish({ durationMs: 1000, title: 'Lecture' }),
-  ).rejects.toMatchObject({ error: { code: 'STORAGE_FAILED' } });
+  await expect(upload.finish(lecture)).rejects.toMatchObject({
+    error: { code: 'STORAGE_FAILED' },
+  });
   await expect(upload.cancel()).resolves.toBeUndefined();
 });
 
-it('discards a recording with no audio instead of finalizing it', async () => {
+it.each<[string, Blob[], typeof lecture, RegExp]>([
+  ['no audio', [], lecture, /too short/],
+  [
+    'under 800 ms',
+    [chunk('head')],
+    { ...lecture, durationMs: 799 },
+    /too short/,
+  ],
+  ['under 1000 bytes', [new Blob(['a'.repeat(999)])], lecture, /too short/],
+  ['no speech', [chunk('head')], { ...lecture, speechMs: 299 }, /No speech/],
+])(
+  'discards a recording with %s instead of saving it',
+  async (_, chunks, details, message) => {
+    const api = createMockApi();
+    const cancel = vi.spyOn(api, 'cancelAudio');
+    const finalize = vi.spyOn(api, 'finalizeAudio');
+    const upload = new AudioUpload(api, begin);
+    for (const part of chunks) upload.append(part);
+    const error = await upload.finish(details).catch((caught) => caught);
+    expect(error).toBeInstanceOf(RecordingRejectedError);
+    expect(error.message).toMatch(message);
+    expect(cancel).toHaveBeenCalledOnce();
+    expect(finalize).not.toHaveBeenCalled();
+    expect(await api.listRecordings()).toEqual(ok([]));
+  },
+);
+
+it('keeps a recording exactly at the minimums', async () => {
   const api = createMockApi();
-  const cancel = vi.spyOn(api, 'cancelAudio');
   const upload = new AudioUpload(api, begin);
+  upload.append(new Blob(['a'.repeat(minimumRecording.bytes)]));
   await expect(
-    upload.finish({ durationMs: 200, title: 'Lecture' }),
-  ).rejects.toMatchObject({ error: { code: 'INVALID_INPUT' } });
-  expect(cancel).toHaveBeenCalledOnce();
+    upload.finish({
+      durationMs: minimumRecording.durationMs,
+      speechMs: minimumRecording.speechMs,
+      title: 'Lecture',
+    }),
+  ).resolves.toMatchObject({ status: 'processing' });
 });
 
 it('cancels the partial file and ignores later chunks', async () => {
