@@ -1236,6 +1236,63 @@ describe('saving recordings', () => {
     expect(read).toHaveBeenCalledOnce();
   });
 
+  it('finalizes once when the device is lost as Stop is pressed', async () => {
+    const api = await renderReady();
+    await api.setPreferences({ liveTranscript: false });
+    const finalize = vi.spyOn(api, 'finalizeAudio');
+    await record();
+    // Both completion paths fire in the same tick.
+    act(() => {
+      lastCapture.options.onDeviceLost?.();
+      fireEvent.click(screen.getByRole('button', { name: 'Stop recording' }));
+    });
+    await screen.findByText('Hello class.');
+    expect(finalize).toHaveBeenCalledOnce();
+    expect(whisper.transcribe).toHaveBeenCalledOnce();
+    expect(unwrap(await api.listRecordings())).toHaveLength(1);
+  });
+
+  it('keeps earlier text and tasks when a retry recognizes nothing', async () => {
+    const api = await renderReady();
+    whisper.transcribe.mockRejectedValueOnce(
+      new TranscriptionError('inference-failed'),
+    );
+    await record();
+    fireEvent.click(screen.getByRole('button', { name: 'Stop recording' }));
+    await screen.findByRole('button', { name: 'Retry transcription' });
+    // Text and a manual task saved earlier, e.g. by a previous pass or #12.
+    const [stored] = unwrap(await api.listRecordings());
+    unwrap(
+      await api.updateRecording({
+        id: stored.id,
+        baseRevision: stored.revision,
+        transcript: 'Earlier text.',
+        tasks: [
+          {
+            id: 'task-manual-0001',
+            title: 'Email the TA',
+            deadline: null,
+            completed: false,
+            origin: 'manual',
+          },
+        ],
+      }),
+    );
+    whisper.transcribe.mockResolvedValueOnce(whisperResult(''));
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Retry transcription' }),
+    );
+    await screen.findByText('Earlier text.');
+    expect(screen.getByRole('alert').textContent).toContain(
+      'The earlier transcript was kept.',
+    );
+    expect(unwrap(await api.getRecording(stored.id))).toMatchObject({
+      status: 'ready',
+      transcript: 'Earlier text.',
+      tasks: [{ id: 'task-manual-0001', origin: 'manual' }],
+    });
+  });
+
   it('reloads and saves again after a revision conflict', async () => {
     const api = await renderReady();
     const realUpdate = api.updateRecording.bind(api);
