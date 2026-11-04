@@ -15,6 +15,17 @@ import {
 
 export const WHISPER_MODEL = 'onnx-community/whisper-base.en';
 
+// Half the logical CPUs, up to 4. Limited to 4 cores of a desktop CPU, 4 threads
+// were 2.6x faster than one and 8 were no faster. WASM threads need
+// SharedArrayBuffer, so without cross-origin isolation there is only one.
+export function wasmThreads(
+  logicalCpus: number,
+  crossOriginIsolated: boolean,
+): number {
+  if (!crossOriginIsolated) return 1;
+  return Math.min(4, Math.max(1, Math.floor(logicalCpus / 2)));
+}
+
 type AsrChunk = { timestamp: [number, number | null]; text: string };
 export type AsrOutput = { text: string; chunks?: AsrChunk[] };
 export type Asr = {

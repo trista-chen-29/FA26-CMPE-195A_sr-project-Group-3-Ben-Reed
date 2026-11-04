@@ -1,14 +1,14 @@
 // Electron grants every permission request when no handler is installed.
 // Catch only needs audio input, and only for its own renderer.
 import type { Session } from 'electron';
+import { appHost, appScheme } from './app-protocol';
 
 export function isAppOrigin(url: string, devServerUrl?: string): boolean {
   try {
-    const { protocol, origin } = new URL(url);
-    if (protocol === 'file:') return true;
-    return (
-      devServerUrl !== undefined && origin === new URL(devServerUrl).origin
-    );
+    const { protocol, host, origin } = new URL(url);
+    if (devServerUrl !== undefined)
+      return origin === new URL(devServerUrl).origin;
+    return protocol === `${appScheme}:` && host === appHost;
   } catch {
     return false;
   }

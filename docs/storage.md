@@ -44,7 +44,8 @@ accepts arbitrary paths or exposes Node or `ipcRenderer` to the renderer.
 The main window uses `contextIsolation: true`, `nodeIntegration: false`, and
 `sandbox: true`. New windows and non-local navigations are denied. This is an
 intentional Electron sandbox configuration; native filesystem and SQLite access
-remain solely in main.
+remain solely in main. The packaged renderer loads from `app://catch/index.html`
+(see `docs/transcription.md`), and IPC only trusts that exact page.
 
 ## Verification evidence and limits
 
