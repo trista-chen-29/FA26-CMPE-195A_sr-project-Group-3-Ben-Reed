@@ -59,6 +59,16 @@ const whisper = vi.hoisted(() => ({
 vi.mock('../transcription/whisper-client', () => ({
   getWhisperClient: () => whisper,
 }));
+const taskModel = vi.hoisted(() => ({
+  load: vi.fn(),
+  generate: vi.fn(),
+  onProgress: vi.fn(),
+}));
+vi.mock('../tasks/task-model-client', () => ({
+  getTaskModelClient: () => taskModel,
+}));
+const taskReply = (...tasks: { title: string; due?: string | null }[]) =>
+  JSON.stringify({ tasks });
 const whisperResult = (
   text: string,
   backend: 'webgpu' | 'wasm' = 'webgpu',
@@ -99,6 +109,9 @@ beforeEach(() => {
     encoder: 'fp16',
     decoder: 'webgpu',
   });
+  taskModel.load.mockReset().mockResolvedValue('webgpu');
+  taskModel.generate.mockReset().mockResolvedValue(taskReply());
+  taskModel.onProgress.mockReset().mockReturnValue(() => {});
   whisper.listeners.clear();
   whisper.onProgress.mockReset().mockImplementation((listener) => {
     whisper.listeners.add(listener);
@@ -1136,5 +1149,254 @@ describe('saving recordings', () => {
       'Hello class.',
     );
     expect(screen.queryByRole('alert')).toBeNull();
+  });
+});
+
+describe('task suggestions', () => {
+  // Word-like audio followed by a pause, so the captioner commits a segment.
+  const speakAndPause = () =>
+    act(() => {
+      let clock = 0;
+      const block = (speech: boolean) =>
+        Float32Array.from({ length: 1600 }, () => {
+          const sample = speech ? wordAt(clock) : 0;
+          clock++;
+          return sample;
+        });
+      for (let t = 0; t < 5200; t += 100)
+        lastCapture.options.onPcm?.(block(true));
+      for (let t = 0; t < 800; t += 100)
+        lastCapture.options.onPcm?.(block(false));
+    });
+
+  async function recording(preferences = { liveTranscript: true }) {
+    const api = createMockApi();
+    await api.setPreferences({ consentAccepted: true, ...preferences });
+    render(<RecordingWorkspace api={api} preview={false} />);
+    await screen.findByText('Recording consent accepted');
+    fireEvent.click(screen.getByRole('button', { name: 'Start recording' }));
+    await screen.findByText('Recording — microphone in use');
+    return api;
+  }
+  const stopRecording = () =>
+    fireEvent.click(screen.getByRole('button', { name: 'Stop recording' }));
+
+  it('suggests a task while recording and saves it only when added', async () => {
+    whisper.transcribe.mockResolvedValue(
+      whisperResult('Homework 4 is due Friday at noon.'),
+    );
+    taskModel.generate.mockResolvedValue(taskReply({ title: 'Homework 4' }));
+    const api = await recording();
+    await screen.findByText(/Listening for assignments/);
+    await speakAndPause();
+
+    await screen.findByText('Suggested from the lecture');
+    const add = await screen.findByRole('button', { name: 'Add Homework 4' });
+    expect(screen.getByText(/Due .* at 12:00/)).toBeTruthy();
+
+    stopRecording();
+    await screen.findByText('Homework 4 is due Friday at noon.');
+    const [stored] = unwrap(await api.listRecordings());
+    await waitFor(() => expect(screen.queryByText(/Finding tasks/)).toBeNull());
+    expect(unwrap(await api.getRecording(stored.id)).tasks).toEqual([]);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Add Homework 4' }));
+    await waitFor(async () =>
+      expect(unwrap(await api.getRecording(stored.id)).tasks[0]).toMatchObject({
+        title: 'Homework 4',
+        origin: 'extracted',
+        completed: false,
+        deadline: { time: '12:00' },
+      }),
+    );
+    expect(add.isConnected).toBe(false);
+  });
+
+  it('saves a task added during recording with the transcript', async () => {
+    whisper.transcribe.mockResolvedValue(
+      whisperResult('The quiz is on Friday.'),
+    );
+    taskModel.generate.mockResolvedValue(taskReply({ title: 'Quiz' }));
+    const api = await recording();
+    await screen.findByText(/Listening for assignments/);
+    await speakAndPause();
+    fireEvent.click(await screen.findByRole('button', { name: 'Add Quiz' }));
+    await waitFor(() =>
+      expect(screen.queryByRole('button', { name: 'Add Quiz' })).toBeNull(),
+    );
+    // It stays visible, marked as waiting, rather than seeming to vanish.
+    expect(
+      screen.getByText('Added, saved when the recording finishes'),
+    ).toBeTruthy();
+    expect(screen.getByText('Quiz')).toBeTruthy();
+    stopRecording();
+    await screen.findByText('The quiz is on Friday.');
+    const [stored] = unwrap(await api.listRecordings());
+    expect(
+      unwrap(await api.getRecording(stored.id)).tasks.map((t) => t.title),
+    ).toEqual(['Quiz']);
+    expect(
+      screen.queryByText('Added, saved when the recording finishes'),
+    ).toBeNull();
+    expect(screen.getByText('1 tasks')).toBeTruthy();
+    // The pass after Stop doesn't suggest it again.
+    await waitFor(() => expect(screen.queryByText(/Finding tasks/)).toBeNull());
+    expect(screen.queryByRole('button', { name: 'Add Quiz' })).toBeNull();
+  });
+
+  it('does not bring back a dismissed suggestion after Stop', async () => {
+    whisper.transcribe.mockResolvedValue(
+      whisperResult('The quiz is on Friday.'),
+    );
+    taskModel.generate.mockResolvedValue(taskReply({ title: 'Quiz' }));
+    await recording();
+    await screen.findByText(/Listening for assignments/);
+    await speakAndPause();
+    fireEvent.click(
+      await screen.findByRole('button', { name: 'Dismiss Quiz' }),
+    );
+    stopRecording();
+    await screen.findByText('The quiz is on Friday.');
+    await waitFor(() => expect(screen.queryByText(/Finding tasks/)).toBeNull());
+    expect(screen.queryByRole('button', { name: 'Add Quiz' })).toBeNull();
+  });
+
+  it('waits until after Stop on a device without a usable GPU', async () => {
+    taskModel.load.mockResolvedValue('wasm');
+    whisper.transcribe.mockResolvedValue(
+      whisperResult('The essay is due Monday.'),
+    );
+    taskModel.generate.mockResolvedValue(taskReply({ title: 'Essay' }));
+    await recording();
+    await screen.findByText(/after you stop on this device/);
+    await speakAndPause();
+    expect(taskModel.generate).not.toHaveBeenCalled();
+    stopRecording();
+    expect(
+      await screen.findByRole('button', { name: 'Add Essay' }),
+    ).toBeTruthy();
+  });
+
+  it('finds tasks after Stop with live captions off', async () => {
+    whisper.transcribe.mockResolvedValue(
+      whisperResult('The essay is due Monday.'),
+    );
+    taskModel.generate.mockResolvedValue(taskReply({ title: 'Essay' }));
+    await recording({ liveTranscript: false });
+    expect(taskModel.load).not.toHaveBeenCalled();
+    stopRecording();
+    expect(
+      await screen.findByRole('button', { name: 'Add Essay' }),
+    ).toBeTruthy();
+  });
+
+  it('keeps recording and transcribing when the task model cannot load', async () => {
+    taskModel.load.mockRejectedValue(new Error('offline'));
+    whisper.transcribe.mockResolvedValue(whisperResult('Hello class.'));
+    await recording();
+    await screen.findByText(/Task suggestions are unavailable/);
+    stopRecording();
+    await screen.findByText('Hello class.');
+    await screen.findByText(/Task suggestions are unavailable/);
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('keeps live suggestions when the pass after Stop fails', async () => {
+    whisper.transcribe.mockResolvedValue(
+      whisperResult('The quiz is on Friday.'),
+    );
+    taskModel.generate.mockResolvedValueOnce(taskReply({ title: 'Quiz' }));
+    await recording();
+    await screen.findByText(/Listening for assignments/);
+    await speakAndPause();
+    await screen.findByRole('button', { name: 'Add Quiz' });
+    taskModel.generate.mockRejectedValue(new Error('GPU lost'));
+    stopRecording();
+    await screen.findByText('The quiz is on Friday.');
+    await waitFor(() => expect(screen.queryByText(/Finding tasks/)).toBeNull());
+    expect(screen.getByRole('button', { name: 'Add Quiz' })).toBeTruthy();
+  });
+
+  it('discards suggestions on cancel', async () => {
+    whisper.transcribe.mockResolvedValue(
+      whisperResult('The quiz is on Friday.'),
+    );
+    taskModel.generate.mockResolvedValue(taskReply({ title: 'Quiz' }));
+    await recording();
+    await screen.findByText(/Listening for assignments/);
+    await speakAndPause();
+    await screen.findByRole('button', { name: 'Add Quiz' });
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel recording' }));
+    await screen.findByText('Idle — ready for a new lecture');
+    expect(screen.queryByText('Suggested from the lecture')).toBeNull();
+  });
+
+  it('saves a task added while the transcript is being processed', async () => {
+    let finishFullPass!: (result: TranscriptionResult) => void;
+    whisper.transcribe.mockImplementation((samples) =>
+      samples === decodedSamples
+        ? new Promise((resolve) => (finishFullPass = resolve))
+        : Promise.resolve(whisperResult('The quiz is on Friday.')),
+    );
+    taskModel.generate.mockResolvedValue(taskReply({ title: 'Quiz' }));
+    const api = await recording();
+    await screen.findByText(/Listening for assignments/);
+    await speakAndPause();
+    await screen.findByRole('button', { name: 'Add Quiz' });
+    stopRecording();
+    await screen.findByText('Transcribing on this device…');
+    fireEvent.click(screen.getByRole('button', { name: 'Add Quiz' }));
+    await screen.findByText('Added, saved when the recording finishes');
+    const [stored] = unwrap(await api.listRecordings());
+    expect(unwrap(await api.getRecording(stored.id)).tasks).toEqual([]);
+
+    await act(async () =>
+      finishFullPass(whisperResult('The quiz is on Friday.')),
+    );
+    await waitFor(async () =>
+      expect(
+        unwrap(await api.getRecording(stored.id)).tasks.map((t) => t.title),
+      ).toEqual(['Quiz']),
+    );
+    await waitFor(() =>
+      expect(
+        screen.queryByText('Added, saved when the recording finishes'),
+      ).toBeNull(),
+    );
+  });
+
+  it('also saves a task added while the transcript save is running', async () => {
+    whisper.transcribe.mockResolvedValue(
+      whisperResult('The quiz is on Friday.'),
+    );
+    taskModel.generate.mockResolvedValue(taskReply({ title: 'Quiz' }));
+    const api = await recording();
+    const realUpdate = api.updateRecording.bind(api);
+    let releaseSave = () => {};
+    const held = new Promise<void>((resolve) => (releaseSave = resolve));
+    vi.spyOn(api, 'updateRecording').mockImplementationOnce(async (input) => {
+      await held;
+      return realUpdate(input);
+    });
+    await screen.findByText(/Listening for assignments/);
+    await speakAndPause();
+    await screen.findByRole('button', { name: 'Add Quiz' });
+    stopRecording();
+    await waitFor(() => expect(api.updateRecording).toHaveBeenCalled());
+    fireEvent.click(screen.getByRole('button', { name: 'Add Quiz' }));
+    await screen.findByText('Added, saved when the recording finishes');
+
+    await act(async () => releaseSave());
+    const [stored] = unwrap(await api.listRecordings());
+    await waitFor(async () =>
+      expect(
+        unwrap(await api.getRecording(stored.id)).tasks.map((t) => t.title),
+      ).toEqual(['Quiz']),
+    );
+    await waitFor(() =>
+      expect(
+        screen.queryByText('Added, saved when the recording finishes'),
+      ).toBeNull(),
+    );
   });
 });

@@ -39,7 +39,7 @@ const details = [
   {
     icon: Download,
     title: 'One initial model download',
-    body: 'Local transcription needs a speech model downloaded to this device before first use. Downloading the model receives model files; it does not upload your audio. A cached model can be reused offline.',
+    body: 'Local transcription and task suggestions need a speech model and a task model, about 700 MB together, downloaded to this device before first use. Downloading them receives model files; it does not upload your audio or transcripts. Cached models can be reused offline.',
   },
 ];
 
