@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { mergeCandidate, sameTask } from './merge';
+import { mergeCandidate, sameDeadline, sameTask } from './merge';
 
 describe('sameTask', () => {
   it('collapses repeats and looser wordings', () => {
@@ -13,6 +13,37 @@ describe('sameTask', () => {
     expect(sameTask('Problem set 5', 'Problem set 6')).toBe(false);
     expect(sameTask('Quiz', 'Essay')).toBe(false);
     expect(sameTask('Chapter 3', 'Chapter')).toBe(false);
+  });
+
+  it('keeps different actions on the same material apart', () => {
+    expect(sameTask('Read chapter 3', 'Submit chapter 3 summary')).toBe(false);
+    expect(sameTask('Read chapter 3', 'Review chapter 3')).toBe(false);
+    expect(sameTask('Turn in lab 2', 'Read lab 2')).toBe(false);
+  });
+
+  it('treats synonyms of one action as the same task', () => {
+    expect(sameTask('Study for the midterm', 'Review for the midterm')).toBe(
+      true,
+    );
+    expect(sameTask('Submit homework 4', 'Turn in homework 4')).toBe(true);
+    expect(sameTask('Study for the midterm', 'Midterm')).toBe(true);
+  });
+});
+
+describe('sameDeadline', () => {
+  const friday = { date: '2026-10-09', time: null };
+  const nextFriday = { date: '2026-10-16', time: null };
+
+  it('matches when either date is unknown', () => {
+    expect(sameDeadline(friday, null)).toBe(true);
+    expect(sameDeadline(null, null)).toBe(true);
+  });
+
+  it('compares the day and ignores the time', () => {
+    expect(sameDeadline(friday, { date: '2026-10-09', time: '23:59' })).toBe(
+      true,
+    );
+    expect(sameDeadline(friday, nextFriday)).toBe(false);
   });
 });
 
