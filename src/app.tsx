@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useId, useState } from 'react';
 import {
   ArrowDownToLine,
   ArrowLeft,
@@ -20,6 +20,7 @@ import {
   X,
 } from 'lucide-react';
 
+import { Alert, AlertDescription, AlertTitle } from './components/ui/alert';
 import { Button } from './components/ui/button';
 import {
   Dialog,
@@ -38,6 +39,21 @@ import {
 } from './components/ui/select';
 import { Textarea } from './components/ui/textarea';
 import { cn } from './lib/utils';
+import {
+  TranscriptionModelId,
+  defaultTranscriptionModelId,
+  getTranscriptionModel,
+  transcriptionModels,
+} from './transcription/model-catalog';
+import {
+  activateWhisperModel,
+  inspectWhisperModel,
+} from './transcription/model-controller';
+import {
+  TranscriptionError,
+  type LoadProgress,
+} from './transcription/protocol';
+import { getWorkspaceApi } from './workspace/preview-api';
 import { RecordingWorkspace } from './workspace/recording-workspace';
 
 type Course = 'All courses' | 'Computer science' | 'Design studies' | 'General';
@@ -55,6 +71,10 @@ type Task = { id: string; title: string; course: string; done: boolean };
 type Notebook = { sessions: Session[]; tasks: Task[]; name: string };
 type DialogKind = 'session' | 'task' | 'settings' | null;
 type View = 'Recording workspace' | 'My notebook' | 'To-dos';
+type PendingModelDownload = {
+  model: TranscriptionModelId;
+  downloadBytes: number;
+};
 
 const storageKey = 'catch-notebook-v1';
 const courses: Course[] = [
@@ -150,8 +170,12 @@ const colorFor = (course: Exclude<Course, 'All courses'>): Color =>
     : course === 'Design studies'
       ? 'pink'
       : 'lavender';
+const formatMegabytes = (bytes: number) =>
+  `${Math.max(1, Math.ceil(bytes / 1_000_000))} MB`;
 
 export default function App() {
+  const transcriptionModelLabelId = useId();
+  const transcriptionModelDescriptionId = useId();
   const [notebook, setNotebook] = useState<Notebook>(loadNotebook);
   const [view, setView] = useState<View>('Recording workspace');
   const [course, setCourse] = useState<Course>('All courses');
@@ -163,7 +187,21 @@ export default function App() {
     useState<Exclude<Course, 'All courses'>>('Computer science');
   const [message, setMessage] = useState('');
   const [saveFailed, setSaveFailed] = useState(false);
+  const [transcriptionModel, setTranscriptionModel] =
+    useState<TranscriptionModelId>(defaultTranscriptionModelId);
+  const [transcriptionModelDraft, setTranscriptionModelDraft] =
+    useState<TranscriptionModelId>(defaultTranscriptionModelId);
+  const [settingsLoading, setSettingsLoading] = useState(false);
+  const [settingsSaving, setSettingsSaving] = useState(false);
+  const [modelSwitchAvailable, setModelSwitchAvailable] = useState(false);
+  const [pendingModelDownload, setPendingModelDownload] =
+    useState<PendingModelDownload | null>(null);
+  const [modelSwitchProgress, setModelSwitchProgress] =
+    useState<LoadProgress | null>(null);
   const active = notebook.sessions.find((session) => session.id === activeId);
+  const selectedTranscriptionModel = getTranscriptionModel(
+    transcriptionModelDraft,
+  );
   const done = notebook.tasks.filter((task) => task.done).length;
   const sessions = notebook.sessions.filter(
     (session) =>
@@ -204,6 +242,30 @@ export default function App() {
   };
   const openDialog = (kind: Exclude<DialogKind, null>) => {
     setTitle(kind === 'settings' ? notebook.name : '');
+    if (kind === 'settings') {
+      setTranscriptionModelDraft(transcriptionModel);
+      setPendingModelDownload(null);
+      setModelSwitchProgress(null);
+      setSettingsLoading(true);
+      void getWorkspaceApi()
+        .getPreferences()
+        .then((result) => {
+          if (!result.ok) {
+            setMessage(
+              'Transcription settings could not be loaded. Please retry.',
+            );
+            return;
+          }
+          setTranscriptionModel(result.value.transcriptionModel);
+          setTranscriptionModelDraft(result.value.transcriptionModel);
+        })
+        .catch(() =>
+          setMessage(
+            'Transcription settings could not be loaded. Please retry.',
+          ),
+        )
+        .finally(() => setSettingsLoading(false));
+    }
     setDialog(kind);
   };
   const updateNote = (field: 'title' | 'notes', value: string) =>
@@ -220,11 +282,72 @@ export default function App() {
         task.id === id ? { ...task, done: !task.done } : task,
       ),
     }));
-  const saveDialog = (event: React.FormEvent) => {
+  const saveDialog = async (event: React.FormEvent) => {
     event.preventDefault();
     if (!title.trim()) return;
-    if (dialog === 'settings')
+    if (dialog === 'settings') {
+      if (transcriptionModelDraft !== transcriptionModel) {
+        if (!modelSwitchAvailable) {
+          setMessage(
+            'Wait for recording or transcription to finish before switching models.',
+          );
+          return;
+        }
+        if (pendingModelDownload?.model !== transcriptionModelDraft) {
+          setSettingsSaving(true);
+          try {
+            const inspection = await inspectWhisperModel(
+              transcriptionModelDraft,
+            );
+            if (!inspection.cached) {
+              setPendingModelDownload({
+                model: transcriptionModelDraft,
+                downloadBytes: inspection.downloadBytes,
+              });
+              return;
+            }
+          } catch (caught) {
+            setMessage(
+              caught instanceof TranscriptionError
+                ? caught.message
+                : 'The speech model could not be checked. Please retry.',
+            );
+            return;
+          } finally {
+            setSettingsSaving(false);
+          }
+        }
+        setSettingsSaving(true);
+        setModelSwitchProgress(null);
+        const previousModel = transcriptionModel;
+        try {
+          await activateWhisperModel(transcriptionModelDraft, {
+            load: true,
+            onProgress: setModelSwitchProgress,
+          });
+          const result = await getWorkspaceApi().setPreferences({
+            transcriptionModel: transcriptionModelDraft,
+          });
+          if (!result.ok) {
+            await activateWhisperModel(previousModel);
+            setMessage(result.error.message);
+            return;
+          }
+          setTranscriptionModel(result.value.transcriptionModel);
+        } catch (caught) {
+          setMessage(
+            caught instanceof TranscriptionError
+              ? caught.message
+              : 'Transcription model could not be switched. Please retry.',
+          );
+          return;
+        } finally {
+          setSettingsSaving(false);
+          setModelSwitchProgress(null);
+        }
+      }
       setNotebook((previous) => ({ ...previous, name: title.trim() }));
+    }
     if (dialog === 'task')
       setNotebook((previous) => ({
         ...previous,
@@ -467,7 +590,9 @@ export default function App() {
             )}
           </div>
           {view === 'Recording workspace' ? (
-            <RecordingWorkspace />
+            <RecordingWorkspace
+              onModelSwitchAvailabilityChange={setModelSwitchAvailable}
+            />
           ) : active ? (
             <Editor
               session={active}
@@ -649,11 +774,11 @@ export default function App() {
       </main>
       <Dialog
         open={Boolean(dialog)}
-        onOpenChange={(open) => !open && setDialog(null)}
+        onOpenChange={(open) => !open && !settingsSaving && setDialog(null)}
       >
         <DialogContent
           className="max-w-md border-border bg-popover p-7"
-          showCloseButton
+          showCloseButton={!settingsSaving}
         >
           <DialogHeader>
             <Flower2 className="size-8 text-sage" />
@@ -663,6 +788,12 @@ export default function App() {
             {dialog === 'session' && (
               <DialogDescription>
                 Recording and transcription are coming soon.
+              </DialogDescription>
+            )}
+            {dialog === 'settings' && (
+              <DialogDescription>
+                Model changes apply to new transcriptions. Saved transcripts and
+                tasks stay unchanged.
               </DialogDescription>
             )}
           </DialogHeader>
@@ -687,6 +818,110 @@ export default function App() {
                 }
               />
             </label>
+            {dialog === 'settings' && (
+              <div className="grid gap-2">
+                <label
+                  className="text-sm font-medium"
+                  id={transcriptionModelLabelId}
+                >
+                  Transcription model
+                </label>
+                <Select
+                  disabled={
+                    settingsLoading || settingsSaving || !modelSwitchAvailable
+                  }
+                  value={transcriptionModelDraft}
+                  onValueChange={(value) => {
+                    const parsed = TranscriptionModelId.safeParse(value);
+                    if (parsed.success) {
+                      setTranscriptionModelDraft(parsed.data);
+                      setPendingModelDownload(null);
+                      setModelSwitchProgress(null);
+                    }
+                  }}
+                >
+                  <SelectTrigger
+                    aria-describedby={transcriptionModelDescriptionId}
+                    aria-labelledby={transcriptionModelLabelId}
+                    className="h-auto min-h-10 w-full bg-card"
+                  >
+                    <SelectValue>{selectedTranscriptionModel.name}</SelectValue>
+                  </SelectTrigger>
+                  <SelectContent>
+                    {transcriptionModels.map((model) => (
+                      <SelectItem key={model.id} value={model.id}>
+                        {model.name}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+                <div
+                  className="rounded-lg border border-border bg-muted/40 p-3"
+                  id={transcriptionModelDescriptionId}
+                >
+                  <p className="text-xs leading-5 text-muted-foreground">
+                    {selectedTranscriptionModel.summary}
+                  </p>
+                  <p className="mt-1 text-xs leading-5 text-muted-foreground">
+                    {selectedTranscriptionModel.downloadSummary}
+                  </p>
+                  <code className="mt-1 block break-all text-[11px] text-muted-foreground">
+                    {selectedTranscriptionModel.id}
+                  </code>
+                  <p className="mt-2 text-xs font-medium text-foreground">
+                    {transcriptionModelDraft === transcriptionModel
+                      ? 'Active model'
+                      : 'Applies after you save'}
+                  </p>
+                </div>
+                {!modelSwitchAvailable && (
+                  <p className="text-xs text-muted-foreground">
+                    Model switching is unavailable while Catch is recording or
+                    transcribing.
+                  </p>
+                )}
+                {pendingModelDownload?.model === transcriptionModelDraft && (
+                  <Alert>
+                    <ArrowDownToLine />
+                    <AlertTitle>One-time model download</AlertTitle>
+                    <AlertDescription>
+                      <p>
+                        Catch will download{' '}
+                        {pendingModelDownload.downloadBytes > 0
+                          ? `about ${formatMegabytes(
+                              pendingModelDownload.downloadBytes,
+                            )}`
+                          : 'the model files described above'}
+                        . They stay cached on this device for offline use. Audio
+                        and transcripts are never uploaded.
+                      </p>
+                    </AlertDescription>
+                  </Alert>
+                )}
+                {settingsSaving && modelSwitchProgress && (
+                  <div className="grid gap-1.5 text-xs text-muted-foreground">
+                    <div className="flex justify-between gap-3">
+                      <span>Preparing selected model</span>
+                      <span>
+                        {modelSwitchProgress.total > 0
+                          ? `${Math.floor(
+                              (modelSwitchProgress.loaded /
+                                modelSwitchProgress.total) *
+                                100,
+                            )}%`
+                          : 'Starting…'}
+                      </span>
+                    </div>
+                    <progress
+                      aria-label="Transcription model loading"
+                      className="h-1.5 w-full accent-primary"
+                      max={modelSwitchProgress.total || 1}
+                      value={modelSwitchProgress.loaded}
+                    />
+                  </div>
+                )}
+              </div>
+            )}
             {dialog !== 'settings' && (
               <label className="grid gap-2 text-sm font-medium">
                 Course
@@ -711,11 +946,24 @@ export default function App() {
             )}
             <Button
               className="mt-2 h-10"
-              disabled={!title.trim()}
+              disabled={
+                !title.trim() ||
+                settingsLoading ||
+                settingsSaving ||
+                (dialog === 'settings' &&
+                  transcriptionModelDraft !== transcriptionModel &&
+                  !modelSwitchAvailable)
+              }
               type="submit"
             >
               {dialog === 'settings'
-                ? 'Save changes'
+                ? settingsSaving
+                  ? modelSwitchProgress
+                    ? 'Switching model…'
+                    : 'Checking model…'
+                  : pendingModelDownload?.model === transcriptionModelDraft
+                    ? 'Download and switch'
+                    : 'Save changes'
                 : dialog === 'task'
                   ? 'Add to-do'
                   : 'Create session'}

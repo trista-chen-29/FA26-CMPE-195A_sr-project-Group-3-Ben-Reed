@@ -77,12 +77,16 @@ describe('CatchStore', () => {
         },
       ],
     });
-    await store.setPreferences({ consentAccepted: true });
+    await store.setPreferences({
+      consentAccepted: true,
+      transcriptionModel: 'onnx-community/whisper-tiny.en',
+    });
 
     const reopened = await CatchStore.open(store.paths.root);
     expect(await reopened.getPreferences()).toEqual({
       ...defaultPreferences,
       consentAccepted: true,
+      transcriptionModel: 'onnx-community/whisper-tiny.en',
     });
     expect(await reopened.listRecordings()).toEqual([
       expect.objectContaining({ id: created.id, revision: updated.revision }),

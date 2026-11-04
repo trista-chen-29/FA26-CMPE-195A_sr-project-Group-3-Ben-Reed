@@ -2,6 +2,10 @@
 // Schemas validate anything that crosses the renderer -> main trust boundary;
 // main must parse() every IPC payload before touching storage (#4).
 import { z } from 'zod';
+import {
+  TranscriptionModelId,
+  defaultTranscriptionModelId,
+} from '../transcription/model-catalog';
 
 // ---------------------------------------------------------------------------
 // Results and errors
@@ -206,6 +210,7 @@ export type AudioRead = z.infer<typeof AudioRead>;
 export const Preferences = z.strictObject({
   consentAccepted: z.boolean(),
   liveTranscript: z.boolean(),
+  transcriptionModel: TranscriptionModelId,
 });
 export type Preferences = z.infer<typeof Preferences>;
 export const defaultPreferences: Preferences = {
@@ -213,6 +218,7 @@ export const defaultPreferences: Preferences = {
   // Live captions are on unless the student turns them off; the full-clip
   // transcript after Stop is produced either way.
   liveTranscript: true,
+  transcriptionModel: defaultTranscriptionModelId,
 };
 export const PreferencesPatch = Preferences.partial(); // unknown keys rejected
 export type PreferencesPatch = z.infer<typeof PreferencesPatch>;

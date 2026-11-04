@@ -24,6 +24,7 @@ import {
   type RecordingUpdate,
   type StorageInfo,
 } from '../../shared/contracts';
+import { TranscriptionModelId } from '../../transcription/model-catalog';
 import { ensureStoragePaths, storagePaths, type StoragePaths } from './paths';
 
 type PartialAudio = {
@@ -438,11 +439,22 @@ export class CatchStore {
       'SELECT key, value FROM settings',
     );
     return stored.reduce(
-      (preferences, setting) => ({
-        ...preferences,
-        [setting.key]: setting.value === 'true',
-      }),
-      // Start with the defaults, then replace them with saved choices.
+      (preferences, setting) => {
+        // The model id is text. Every other saved preference is a boolean.
+        if (setting.key === 'transcriptionModel') {
+          const model = TranscriptionModelId.safeParse(setting.value);
+          return model.success
+            ? { ...preferences, transcriptionModel: model.data }
+            : preferences;
+        }
+        if (
+          setting.key === 'consentAccepted' ||
+          setting.key === 'liveTranscript'
+        ) {
+          return { ...preferences, [setting.key]: setting.value === 'true' };
+        }
+        return preferences;
+      },
       { ...defaultPreferences },
     );
   }

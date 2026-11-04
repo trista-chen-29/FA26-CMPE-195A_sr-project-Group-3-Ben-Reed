@@ -1,8 +1,40 @@
-import { fireEvent, render, screen, within } from '@testing-library/react';
+import {
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import App from './app';
+import { TranscriptionError } from './transcription/protocol';
+import { transcriptionModelStorageKey } from './workspace/preview-api';
 
-beforeEach(() => localStorage.clear());
+const modelController = vi.hoisted(() => ({
+  activate: vi.fn(),
+  inspect: vi.fn(),
+}));
+vi.mock('./transcription/model-controller', () => ({
+  activateWhisperModel: modelController.activate,
+  inspectWhisperModel: modelController.inspect,
+}));
+
+beforeEach(() => {
+  localStorage.clear();
+  modelController.activate.mockReset().mockImplementation(async (model) => ({
+    model,
+    isIdle: true,
+    dispose: vi.fn(),
+    inspect: vi.fn(),
+    load: vi.fn(),
+    onProgress: vi.fn(() => () => {}),
+    transcribe: vi.fn(),
+  }));
+  modelController.inspect.mockReset().mockResolvedValue({
+    cached: true,
+    downloadBytes: 0,
+  });
+});
 afterEach(() => vi.restoreAllMocks());
 
 async function openNotebook() {
@@ -110,7 +142,155 @@ it('preserves notebook settings across a reload', async () => {
     target: { value: 'Test workspace' },
   });
   fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
   unmount();
   await openNotebook();
   expect(screen.getByText("Test workspace's workspace")).toBeTruthy();
+});
+
+it('offers only allowlisted models and persists the selection', async () => {
+  const { unmount } = await openNotebook();
+  fireEvent.click(screen.getByRole('button', { name: 'Settings' }));
+  const dialog = await screen.findByRole('dialog', { name: 'Settings' });
+  const modelSelect = within(dialog).getByRole('combobox', {
+    name: 'Transcription model',
+  });
+  await waitFor(() =>
+    expect(modelSelect.textContent).toContain('Whisper Base English'),
+  );
+
+  fireEvent.click(modelSelect);
+  const options = await screen.findAllByRole('option');
+  expect(options.map((option) => option.textContent)).toEqual([
+    'Whisper Base English',
+    'Whisper Tiny English',
+  ]);
+  const tinyOption = screen.getByRole('option', {
+    name: 'Whisper Tiny English',
+  });
+  fireEvent.pointerDown(tinyOption, { pointerType: 'mouse' });
+  fireEvent.click(tinyOption);
+  expect(
+    within(dialog).getByText('onnx-community/whisper-tiny.en'),
+  ).toBeTruthy();
+  fireEvent.click(within(dialog).getByRole('button', { name: 'Save changes' }));
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  expect(localStorage.getItem(transcriptionModelStorageKey)).toBe(
+    'onnx-community/whisper-tiny.en',
+  );
+
+  unmount();
+  await openNotebook();
+  fireEvent.click(screen.getByRole('button', { name: 'Settings' }));
+  const reopened = await screen.findByRole('dialog', { name: 'Settings' });
+  await waitFor(() =>
+    expect(
+      within(reopened).getByRole('combobox', {
+        name: 'Transcription model',
+      }).textContent,
+    ).toContain('Whisper Tiny English'),
+  );
+});
+
+it('confirms an uncached model download before switching', async () => {
+  modelController.inspect.mockResolvedValueOnce({
+    cached: false,
+    downloadBytes: 41_000_000,
+  });
+  modelController.activate.mockImplementation(async (model, options) => {
+    options?.onProgress?.({ loaded: 41_000_000, total: 41_000_000 });
+    return {
+      model,
+      isIdle: true,
+      dispose: vi.fn(),
+      inspect: vi.fn(),
+      load: vi.fn(),
+      onProgress: vi.fn(() => () => {}),
+      transcribe: vi.fn(),
+    };
+  });
+  await openNotebook();
+  fireEvent.click(screen.getByRole('button', { name: 'Settings' }));
+  const dialog = await screen.findByRole('dialog', { name: 'Settings' });
+  const select = within(dialog).getByRole('combobox', {
+    name: 'Transcription model',
+  });
+  await waitFor(() => expect(select.textContent).toContain('Whisper Base'));
+  fireEvent.click(select);
+  const option = screen.getByRole('option', {
+    name: 'Whisper Tiny English',
+  });
+  fireEvent.pointerDown(option, { pointerType: 'mouse' });
+  fireEvent.click(option);
+  fireEvent.click(within(dialog).getByRole('button', { name: 'Save changes' }));
+
+  expect(
+    await within(dialog).findByText('One-time model download'),
+  ).toBeTruthy();
+  expect(within(dialog).getByText(/about 41 MB/)).toBeTruthy();
+  expect(localStorage.getItem(transcriptionModelStorageKey)).toBeNull();
+  expect(
+    modelController.activate.mock.calls.filter(
+      ([model]) => model === 'onnx-community/whisper-tiny.en',
+    ),
+  ).toHaveLength(0);
+
+  fireEvent.click(
+    within(dialog).getByRole('button', { name: 'Download and switch' }),
+  );
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  expect(localStorage.getItem(transcriptionModelStorageKey)).toBe(
+    'onnx-community/whisper-tiny.en',
+  );
+});
+
+it('keeps the previous selection after a failed switch and permits retry', async () => {
+  modelController.activate.mockImplementation(async (model) => {
+    if (model === 'onnx-community/whisper-tiny.en')
+      throw new TranscriptionError('download-failed');
+    return {
+      model,
+      isIdle: true,
+      dispose: vi.fn(),
+      inspect: vi.fn(),
+      load: vi.fn(),
+      onProgress: vi.fn(() => () => {}),
+      transcribe: vi.fn(),
+    };
+  });
+  await openNotebook();
+  fireEvent.click(screen.getByRole('button', { name: 'Settings' }));
+  const dialog = await screen.findByRole('dialog', { name: 'Settings' });
+  const select = within(dialog).getByRole('combobox', {
+    name: 'Transcription model',
+  });
+  await waitFor(() => expect(select.textContent).toContain('Whisper Base'));
+  fireEvent.click(select);
+  const option = screen.getByRole('option', {
+    name: 'Whisper Tiny English',
+  });
+  fireEvent.pointerDown(option, { pointerType: 'mouse' });
+  fireEvent.click(option);
+  fireEvent.click(within(dialog).getByRole('button', { name: 'Save changes' }));
+  expect(await screen.findByText(/could not be downloaded/)).toBeTruthy();
+  expect(screen.getByRole('dialog', { name: 'Settings' })).toBeTruthy();
+  expect(localStorage.getItem(transcriptionModelStorageKey)).toBeNull();
+
+  modelController.activate.mockImplementation(
+    async (model) =>
+      ({
+        model,
+        isIdle: true,
+        dispose: vi.fn(),
+        inspect: vi.fn(),
+        load: vi.fn(),
+        onProgress: vi.fn(() => () => {}),
+        transcribe: vi.fn(),
+      }) as never,
+  );
+  fireEvent.click(within(dialog).getByRole('button', { name: 'Save changes' }));
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  expect(localStorage.getItem(transcriptionModelStorageKey)).toBe(
+    'onnx-community/whisper-tiny.en',
+  );
 });

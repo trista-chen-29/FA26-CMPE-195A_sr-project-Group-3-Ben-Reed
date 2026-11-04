@@ -56,8 +56,11 @@ const whisper = vi.hoisted(() => ({
   onProgress: vi.fn(),
   listeners: new Set<(progress: { loaded: number; total: number }) => void>(),
 }));
-vi.mock('../transcription/whisper-client', () => ({
-  getWhisperClient: () => whisper,
+const modelController = vi.hoisted(() => ({
+  activate: vi.fn(),
+}));
+vi.mock('../transcription/model-controller', () => ({
+  activateWhisperModel: modelController.activate,
 }));
 const taskModel = vi.hoisted(() => ({
   load: vi.fn(),
@@ -117,6 +120,7 @@ beforeEach(() => {
     whisper.listeners.add(listener);
     return () => whisper.listeners.delete(listener);
   });
+  modelController.activate.mockReset().mockResolvedValue(whisper);
   microphoneStart.mockReset();
   microphoneStart.mockImplementation(async (options = {}) => {
     lastCapture = {
@@ -440,7 +444,11 @@ describe('first-run recording consent', () => {
   it('does not close the dialog when the API fails to confirm acceptance', async () => {
     const api = createMockApi();
     vi.spyOn(api, 'setPreferences').mockResolvedValue(
-      ok({ consentAccepted: false, liveTranscript: false }),
+      ok({
+        consentAccepted: false,
+        liveTranscript: false,
+        transcriptionModel: 'onnx-community/whisper-base.en',
+      }),
     );
     render(<RecordingWorkspace api={api} preview />);
     await screen.findByRole('dialog');
@@ -455,6 +463,51 @@ describe('first-run recording consent', () => {
 });
 
 describe('recording workspace with shared mocks', () => {
+  it('activates the persisted model for live and final transcription', async () => {
+    const api = createMockApi();
+    await api.setPreferences({
+      consentAccepted: true,
+      transcriptionModel: 'onnx-community/whisper-tiny.en',
+    });
+    render(<RecordingWorkspace api={api} preview />);
+    await screen.findByText('Recording consent accepted');
+    expect(modelController.activate).toHaveBeenCalledWith(
+      'onnx-community/whisper-tiny.en',
+    );
+    await startRecording();
+    await screen.findByText('Recording — microphone in use');
+    expect(modelController.activate).toHaveBeenLastCalledWith(
+      'onnx-community/whisper-tiny.en',
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Stop recording' }));
+    await screen.findByText('Hello class.');
+    expect(whisper.load).toHaveBeenCalledOnce();
+    expect(whisper.transcribe).toHaveBeenCalledWith(decodedSamples);
+  });
+
+  it('reports model switching as available only while transcription is idle', async () => {
+    const api = createMockApi();
+    await api.setPreferences({ consentAccepted: true });
+    const availability = vi.fn();
+    render(
+      <RecordingWorkspace
+        api={api}
+        preview
+        onModelSwitchAvailabilityChange={availability}
+      />,
+    );
+    await waitFor(() => expect(availability).toHaveBeenLastCalledWith(true));
+    await startRecording();
+    await waitFor(() => expect(availability).toHaveBeenLastCalledWith(false));
+    const transcription = deferTranscription();
+    fireEvent.click(screen.getByRole('button', { name: 'Stop recording' }));
+    await screen.findByText('Transcribing on this device…');
+    expect(availability).toHaveBeenLastCalledWith(false);
+    await act(async () => transcription.resolve(whisperResult('Finished.')));
+    await screen.findByText('Finished.');
+    await waitFor(() => expect(availability).toHaveBeenLastCalledWith(true));
+  });
+
   it('supports idle, recording, processing, results and selecting history', async () => {
     const api = createMockApi();
     await api.setPreferences({ consentAccepted: true });
@@ -867,10 +920,18 @@ describe('microphone capture', () => {
 });
 
 describe('local transcription', () => {
-  async function recordAndStop() {
+  async function recordAndStop(
+    onModelSwitchAvailabilityChange?: (available: boolean) => void,
+  ) {
     const api = createMockApi();
     await api.setPreferences({ consentAccepted: true });
-    const result = render(<RecordingWorkspace api={api} preview />);
+    const result = render(
+      <RecordingWorkspace
+        api={api}
+        preview
+        onModelSwitchAvailabilityChange={onModelSwitchAvailabilityChange}
+      />,
+    );
     await screen.findByText('Recording consent accepted');
     await startRecording();
     fireEvent.click(
@@ -953,13 +1014,15 @@ describe('local transcription', () => {
 
   it('ignores a transcription that finishes after unmount', async () => {
     const transcription = deferTranscription();
-    const { unmount } = await recordAndStop();
+    const availability = vi.fn();
+    const { unmount } = await recordAndStop(availability);
     await screen.findByText('Transcribing on this device…');
     const error = vi.spyOn(console, 'error');
     unmount();
     await act(async () => transcription.resolve(whisperResult('Late.')));
     expect(error).not.toHaveBeenCalled();
     expect(whisper.listeners.size).toBe(0);
+    expect(availability).toHaveBeenLastCalledWith(true);
   });
 
   it('skips the model for a recording with no speech', async () => {

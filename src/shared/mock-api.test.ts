@@ -193,11 +193,25 @@ describe('mock api: recordings', () => {
     expect(value(await api.getPreferences())).toEqual({
       consentAccepted: false,
       liveTranscript: true,
+      transcriptionModel: 'onnx-community/whisper-base.en',
     });
     expect(
       value(await api.setPreferences({ consentAccepted: true }))
         .consentAccepted,
     ).toBe(true);
+    expect(
+      value(
+        await api.setPreferences({
+          transcriptionModel: 'onnx-community/whisper-tiny.en',
+        }),
+      ).transcriptionModel,
+    ).toBe('onnx-community/whisper-tiny.en');
+    const unsupportedModel = await api.setPreferences({
+      transcriptionModel: 'someone/unknown-model',
+    } as never);
+    expect(unsupportedModel.ok || unsupportedModel.error.code).toBe(
+      'INVALID_INPUT',
+    );
     const unknown = await api.setPreferences({ theme: 'dark' } as never);
     expect(unknown.ok || unknown.error.code).toBe('INVALID_INPUT');
     const badId = await api.getRecording('../catch.db');
