@@ -136,6 +136,42 @@ record/Stop/playback cycle was not repeated in this pass; the direct runtime
 check used only synthetic input, and inference remained mocked in the tests.
 The original smoke test above is historical evidence, not a new quality check.
 
+## Real speech check (November 5, 2026)
+
+The real `onnx-community/whisper-base.en` worker ran on WebGPU with an fp16
+encoder. A 14.711 s fixture used the installed macOS Samantha voice, with
+silence before, between, and after these synthetic sentences:
+
+> Today we are studying sorting algorithms. Please read chapter three before
+> the next class. The homework is due Friday at noon. Bring your completed
+> worksheet to the lab.
+
+The fixture was injected through a native 48 kHz Web Audio media stream in a
+temporary Electron profile. Only the microphone source was substituted:
+MediaRecorder, the 16 kHz resampler, AudioWorklet, segmenter, client, and Whisper
+worker were the actual app modules. Electron's sandbox stayed enabled. No
+physical microphone, student data, or task-extraction model was involved.
+
+- Live captions: 45 updates and three ordered speech segments; all 28 words
+  matched after case/punctuation normalization. The task-suggestion callback
+  received the same committed text in order. This checks callback delivery,
+  not task-extraction quality.
+- Stop: 3 ms, 90,083 encoded bytes, and 9,380 ms measured speech. The final
+  recording pass took 444 ms and also matched all 28 words, including the
+  chapter, Friday-at-noon deadline, and worksheet phrases.
+- Cancellation: actual captured PCM was queued into a second live captioner
+  using the same real worker. Cancelling during active inference produced no
+  late caption updates or delivered segments and returned no cancelled text.
+  The running inference released its slot after 175 ms. A subsequent full
+  transcription on the same client again matched all 28 words.
+
+The first file-backed fake-microphone harness was invalid because Chromium
+could not read that input under its sandbox. It was replaced with the native
+media-stream injection above. A subsequent temporary-harness TypeError was
+corrected before the successful cancellation check. Neither required product
+code changes. This short synthesized fixture does not establish natural
+speech, classroom noise, or long-session accuracy.
+
 Remaining checks: physical microphone release/OS indicator, natural-speech
 quality, Windows/Linux runtime behavior, and sustained 75-minute CPU/GPU/memory
 use. The live input window is bounded; committed audio can still accumulate
