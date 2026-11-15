@@ -177,6 +177,54 @@ it('adds a course that keeps across a reload and can hold sessions', async () =>
   ).toBeTruthy();
 });
 
+async function openColorPicker(course: string) {
+  fireEvent.click(
+    screen.getByRole('button', { name: `Change color for ${course}` }),
+  );
+  return within(
+    await screen.findByRole('radiogroup', { name: `Color for ${course}` }),
+  );
+}
+const checkedColor = (group: ReturnType<typeof within>) =>
+  group
+    .getAllByRole('radio')
+    .find((radio: HTMLElement) => radio.getAttribute('aria-checked') === 'true')
+    ?.getAttribute('aria-label');
+const algorithmsBadge = () =>
+  within(
+    screen.getByRole('button', { name: /A little introduction to algorithms/ }),
+  ).getByText('Computer science');
+
+it('changes a course color, recolors its sessions and keeps it after a reload', async () => {
+  const { unmount } = await openNotebook();
+  expect(algorithmsBadge().className).toContain('text-sage');
+  const colors = await openColorPicker('Computer science');
+  expect(checkedColor(colors)).toBe('Sage');
+  fireEvent.click(colors.getByRole('radio', { name: 'Teal' }));
+  await waitFor(() => expect(checkedColor(colors)).toBe('Teal'));
+  expect(algorithmsBadge().className).toContain('text-teal');
+
+  unmount();
+  await openNotebook();
+  expect(algorithmsBadge().className).toContain('text-teal');
+  expect(checkedColor(await openColorPicker('Computer science'))).toBe('Teal');
+});
+
+it('picks a color when adding a course, defaulting to an unused one', async () => {
+  await openNotebook();
+  const dialog = await addCourse('Synthetic statistics');
+  const colors = within(
+    within(dialog).getByRole('radiogroup', { name: 'Color' }),
+  );
+  expect(checkedColor(colors)).toBe('Blue');
+  fireEvent.click(colors.getByRole('radio', { name: 'Amber' }));
+  fireEvent.click(within(dialog).getByRole('button', { name: 'Add course' }));
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  expect(checkedColor(await openColorPicker('Synthetic statistics'))).toBe(
+    'Amber',
+  );
+});
+
 it('rejects duplicate and reserved course names', async () => {
   await openNotebook();
   const dialog = await addCourse('computer SCIENCE');

@@ -1,4 +1,6 @@
 import { useEffect, useId, useState } from 'react';
+import { Radio } from '@base-ui/react/radio';
+import { RadioGroup } from '@base-ui/react/radio-group';
 import {
   ArrowDownToLine,
   ArrowLeft,
@@ -32,6 +34,11 @@ import {
 } from './components/ui/dialog';
 import { Input } from './components/ui/input';
 import {
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
+} from './components/ui/popover';
+import {
   Select,
   SelectContent,
   SelectItem,
@@ -57,7 +64,15 @@ import {
 import { getWorkspaceApi } from './workspace/preview-api';
 import { RecordingWorkspace } from './workspace/recording-workspace';
 
-type Color = 'sage' | 'pink' | 'lavender';
+type Color =
+  | 'sage'
+  | 'pink'
+  | 'lavender'
+  | 'blue'
+  | 'teal'
+  | 'amber'
+  | 'berry'
+  | 'slate';
 type Course = { name: string; color: Color };
 type Session = {
   id: string;
@@ -86,25 +101,48 @@ const storageKey = 'catch-notebook-v1';
 // The filter's "no filter" value, so no course may use this name.
 const allCourses = 'All courses';
 const courseNameMax = 60;
-const colors: Color[] = ['sage', 'pink', 'lavender'];
+const colorNames: Record<Color, string> = {
+  sage: 'Sage',
+  pink: 'Pink',
+  lavender: 'Lavender',
+  blue: 'Blue',
+  teal: 'Teal',
+  amber: 'Amber',
+  berry: 'Berry',
+  slate: 'Slate',
+};
+const colors = Object.keys(colorNames) as Color[];
 const defaultCourses: Course[] = [
   { name: 'Computer science', color: 'sage' },
   { name: 'Design studies', color: 'pink' },
   { name: 'General', color: 'lavender' },
 ];
+// Tailwind only generates classes it sees written out in full.
 const colorClasses: Record<Color, string> = {
   sage: 'border-sage/25 bg-sage/10 text-sage',
   pink: 'border-pink/30 bg-pink/10 text-pink',
   lavender: 'border-lavender/30 bg-lavender/10 text-lavender',
+  blue: 'border-blue/30 bg-blue/10 text-blue',
+  teal: 'border-teal/30 bg-teal/10 text-teal',
+  amber: 'border-amber/30 bg-amber/10 text-amber',
+  berry: 'border-berry/30 bg-berry/10 text-berry',
+  slate: 'border-slate/30 bg-slate/10 text-slate',
 };
 const dotClasses: Record<Color, string> = {
   sage: 'bg-sage',
   pink: 'bg-pink',
   lavender: 'bg-lavender',
+  blue: 'bg-blue',
+  teal: 'bg-teal',
+  amber: 'bg-amber',
+  berry: 'bg-berry',
+  slate: 'bg-slate',
 };
 const sameName = (a: string, b: string) =>
   a.toLocaleLowerCase() === b.toLocaleLowerCase();
-const nextColor = (courses: Course[]) => colors[courses.length % colors.length];
+const nextColor = (courses: Course[]) =>
+  colors.find((color) => !courses.some((course) => course.color === color)) ??
+  colors[courses.length % colors.length];
 const starter: Notebook = {
   name: 'Emily',
   courses: defaultCourses,
@@ -216,6 +254,7 @@ export default function App() {
   const transcriptionModelLabelId = useId();
   const transcriptionModelDescriptionId = useId();
   const courseNameErrorId = useId();
+  const courseColorLabelId = useId();
   const [notebook, setNotebook] = useState<Notebook>(loadNotebook);
   const [view, setView] = useState<View>('Recording workspace');
   const [course, setCourse] = useState(allCourses);
@@ -224,6 +263,7 @@ export default function App() {
   const [dialog, setDialog] = useState<DialogKind>(null);
   const [title, setTitle] = useState('');
   const [newCourse, setNewCourse] = useState(notebook.courses[0].name);
+  const [newCourseColor, setNewCourseColor] = useState<Color>('sage');
   const [courseToDelete, setCourseToDelete] = useState<string | null>(null);
   const [message, setMessage] = useState('');
   const [saveFailed, setSaveFailed] = useState(false);
@@ -308,8 +348,20 @@ export default function App() {
     if (active?.course === name) setActiveId(null);
     setCourseToDelete(null);
   };
+  // Sessions keep their own copy of the color, so recolor them with the course.
+  const setCourseColor = (name: string, color: Color) =>
+    setNotebook((previous) => ({
+      ...previous,
+      courses: previous.courses.map((item) =>
+        item.name === name ? { ...item, color } : item,
+      ),
+      sessions: previous.sessions.map((session) =>
+        session.course === name ? { ...session, color } : session,
+      ),
+    }));
   const openDialog = (kind: Exclude<DialogKind, null>) => {
     setTitle(kind === 'settings' ? notebook.name : '');
+    if (kind === 'course') setNewCourseColor(nextColor(notebook.courses));
     if (kind === 'settings') {
       setTranscriptionModelDraft(transcriptionModel);
       setPendingModelDownload(null);
@@ -422,7 +474,7 @@ export default function App() {
         ...previous,
         courses: [
           ...previous.courses,
-          { name: trimmedTitle, color: nextColor(previous.courses) },
+          { name: trimmedTitle, color: newCourseColor },
         ],
       }));
     }
@@ -575,20 +627,40 @@ export default function App() {
           <ul className="grid gap-1">
             {notebook.courses.map((item) => (
               <li className="group/course flex items-center" key={item.name}>
+                <Popover>
+                  <PopoverTrigger
+                    aria-label={`Change color for ${item.name}`}
+                    render={
+                      <Button
+                        className="shrink-0"
+                        size="icon-xs"
+                        variant="ghost"
+                      />
+                    }
+                  >
+                    <span
+                      className={cn(
+                        'size-2.5 rounded-sm',
+                        dotClasses[item.color],
+                      )}
+                    />
+                  </PopoverTrigger>
+                  <PopoverContent align="start" className="w-auto" side="right">
+                    <ColorSwatches
+                      label={`Color for ${item.name}`}
+                      value={item.color}
+                      onChange={(color) => setCourseColor(item.name, color)}
+                    />
+                  </PopoverContent>
+                </Popover>
                 <Button
-                  className="min-w-0 flex-1 justify-start gap-3 text-xs"
+                  className="min-w-0 flex-1 justify-start text-xs"
                   variant={course === item.name ? 'secondary' : 'ghost'}
                   onClick={() => {
                     setCourse(course === item.name ? allCourses : item.name);
                     navigate('My notebook');
                   }}
                 >
-                  <span
-                    className={cn(
-                      'size-2 shrink-0 rounded-sm',
-                      dotClasses[item.color],
-                    )}
-                  />
                   <span className="truncate">{item.name}</span>
                 </Button>
                 {notebook.courses.length > 1 && (
@@ -1037,6 +1109,16 @@ export default function App() {
                 )}
               </div>
             )}
+            {dialog === 'course' && (
+              <div className="grid gap-2 text-sm font-medium">
+                <span id={courseColorLabelId}>Color</span>
+                <ColorSwatches
+                  labelledBy={courseColorLabelId}
+                  value={newCourseColor}
+                  onChange={setNewCourseColor}
+                />
+              </div>
+            )}
             {(dialog === 'session' || dialog === 'task') && (
               <label className="grid gap-2 text-sm font-medium">
                 Course
@@ -1139,6 +1221,46 @@ export default function App() {
         </div>
       )}
     </div>
+  );
+}
+
+function ColorSwatches({
+  value,
+  onChange,
+  label,
+  labelledBy,
+}: {
+  value: Color;
+  onChange: (color: Color) => void;
+  label?: string;
+  labelledBy?: string;
+}) {
+  return (
+    <RadioGroup
+      aria-label={label}
+      aria-labelledby={labelledBy}
+      className="flex flex-wrap gap-2"
+      value={value}
+      onValueChange={(next) => {
+        if (colors.includes(next as Color)) onChange(next as Color);
+      }}
+    >
+      {colors.map((color) => (
+        <Radio.Root
+          aria-label={colorNames[color]}
+          className={cn(
+            'grid size-7 cursor-pointer place-items-center rounded-full text-white outline-none focus-visible:ring-3 focus-visible:ring-ring/50 data-checked:ring-2 data-checked:ring-foreground/60 data-checked:ring-offset-2 data-checked:ring-offset-popover',
+            dotClasses[color],
+          )}
+          key={color}
+          value={color}
+        >
+          <Radio.Indicator>
+            <Check size={14} />
+          </Radio.Indicator>
+        </Radio.Root>
+      ))}
+    </RadioGroup>
   );
 }
 
