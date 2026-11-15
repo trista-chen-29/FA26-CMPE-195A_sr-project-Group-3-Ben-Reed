@@ -25,7 +25,8 @@ transcripts never leave it.
 6. **Cap** (`withFound`). At most 25 suggestions are listed. Ranking: a
    resolved deadline first, then an unresolved due phrase such as "next class",
    then no date; ties go to whichever was said first. The list keeps spoken
-   order and says how many were left out. Tasks already added or saved,
+   order and says how many were left out; dismissing one brings the next
+   best of those into the list. Tasks already added or saved,
    manual ones included, are never removed or counted. A suggestion that
    repeats a saved task is hidden unless its parsed deadline is a different
    day, so this week's and next week's homework both appear.
@@ -36,7 +37,9 @@ except on Intel GPUs. Intel GPUs and CPU-only machines start it only for the pas
 after Stop, so it holds no memory while recording. Before that pass, Whisper is
 freed if no recording or transcription still needs it, and it reloads from its
 cache at the next recording. The worker closes when nothing needs the model. If the GPU session can't
-start, loading falls back to WASM, except after a failed download. With live
+start, loading falls back to WASM, except after a failed download. If the GPU fails
+later, while generating, the worker moves to WASM for as long as it stays open
+and retries that request once there. With live
 captions off, the first download happens after Stop and shows its progress in
 the tasks panel.
 
@@ -68,9 +71,9 @@ and replaces the live suggestions, unless that pass fails. Tasks already added
 or dismissed don't come back, though dismissing a vague title such as "Quiz"
 doesn't hide a more specific one such as "Quiz on recursion". Without full-pass
 segments (the live-caption fallback), the transcript is scanned a sentence at
-a time. That keeps a long lecture on a slow machine from
-sitting in "processing", but it does mean tasks aren't saved atomically with
-the transcript as #8 describes.
+a time. Saving the transcript before that pass keeps a long lecture on a slow
+machine from sitting in "processing". Live suggestions are saved atomically
+with the transcript; what the pass after Stop finds is saved right after it.
 
 A pass that recognizes nothing, such as a Retry on silent audio, keeps any
 transcript already saved for the recording and says so. A failed pass leaves
@@ -82,8 +85,13 @@ until none are left. If a save fails, they stay marked as not saved, out of
 the task list, and the next Add saves them too. A save that meets a newer
 revision adds to the fresh task list rather than replacing it.
 
-Suggestions live in memory until added, because `src/shared/contracts.ts` has no
-state for them. Closing the app discards any not yet added.
+Suggestions are saved with their recording (`suggestions` in
+`src/shared/contracts.ts`, schema version 2 in `docs/storage.md`): the live
+ones with the transcript, in the same save, then the pass after Stop's result
+in a save of its own. Adding a suggestion saves the task and the shorter
+suggestion list together. Dismissals are saved too, so reopening a recording
+after a restart shows the same list. Quitting while the pass after Stop is
+still running keeps the live suggestions; that pass isn't resumed.
 
 ## Speed
 
@@ -158,6 +166,27 @@ Known weaknesses: dated course content ("corporate tax returns"), side remarks
 ("start early"), awkward titles copied from garbled speech, and tasks stated
 across several sentences.
 
+Meetings (#8), November 15, 2026. Five dev fixtures cover office hours, a
+project-group meeting and an advisor appointment, with traps for a past
+meeting and an anecdote. Two of them were holdouts for these runs, and moved to
+dev because their score shaped the keyword filter. The current prompt already finds all three
+meeting tasks. Adding "meeting" to the prompt's list of task types found
+nothing more and doubled the holdout's false tasks (3 to 6), so it was
+dropped. The keyword filter now also passes "meet", "office hours" and
+"appointment", so a meeting said without a date still reaches the model;
+that run scored the same as before on every fixture. The table uses the
+fixture split from before #130, which moved the old holdouts to dev.
+Measured on an Apple M2 CPU through onnxruntime-node
+(`CATCH_TASK_EVAL=1 npx vitest run src/tasks/task-eval.test.ts`), which is not
+comparable with the GPU table above:
+
+| Set (CPU)    | Prompt         | Tasks found | Dates right | No-task clean | False tasks |
+| ------------ | -------------- | ----------- | ----------- | ------------- | ----------- |
+| Dev (57)     | current        | 30/36       | 25/26       | 16/24         | 21          |
+| Dev (57)     | with "meeting" | 30/36       | 25/26       | 15/24         | 20          |
+| Holdout (18) | current        | 9/10        | 9/9         | 7/8           | 3           |
+| Holdout (18) | with "meeting" | 9/10        | 9/9         | 6/8           | 6           |
+
 ## Real-model check
 
 Packaged Linux app, 36.5 s espeak lecture with three tasks and one trap, played
@@ -191,5 +220,17 @@ and our test watchdog stopped it, and a desktop freeze followed an earlier long
 WebGPU run on this laptop, with no cause found. If this recurs, keep Intel on WASM
 or add a RAM check.
 
-Not verified: natural speech, a whole lecture's GPU load and battery use, other
-Intel GPUs, AMD with the split model, a packaged build, macOS and Windows.
+macOS, November 15, 2026, before #130 changed how the worker loads the model:
+Apple M2 (8 GB), dev build with an isolated data folder. A 21 s lecture made
+with `say` (three tasks: an essay due Monday, chapter two before next class,
+office hours on Thursday) was saved as AAC through the audio API and run with
+**Retry**, the same pass as after Stop. Whisper ran on WebGPU; the five
+suggestions appeared 74 s after Retry, including the first task model download.
+It found all three tasks, plus a second "meeting" suggestion with the essay's
+date and a false "Call Stack". Whisper heard "due" as "do". After a Dismiss and
+an Add, quitting and reopening the app showed the same three remaining
+suggestions and the added task.
+
+Not verified: natural speech, the microphone path on macOS, a whole lecture's
+GPU load and battery use, other Intel GPUs, AMD with the split model, a
+packaged build, the current worker on macOS, and Windows.

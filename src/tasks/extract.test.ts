@@ -24,6 +24,12 @@ describe('mayMentionTask', () => {
     expect(mayMentionTask('Please read chapter 3.')).toBe(true);
   });
 
+  it('passes meetings (#8)', () => {
+    expect(mayMentionTask('Come meet with me about your topic.')).toBe(true);
+    expect(mayMentionTask("I'm in office hours after class.")).toBe(true);
+    expect(mayMentionTask('Book an appointment with your advisor.')).toBe(true);
+  });
+
   it('skips plain teaching so the model does not run', () => {
     expect(mayMentionTask('Rotations are constant time operations.')).toBe(
       false,
