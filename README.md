@@ -196,12 +196,23 @@ focused PRs, one owner and reviewer, and work balanced by effort. Use `Part of #
 
 ## Demo
 
-These UI-only captures use an isolated `Demo student` profile from November 4, 2026. The recording frame used Chromium's fake media device.
+Captured November 15, 2026, from `main` at `8f1f480` with an isolated
+`Demo student` profile. Generated speech supplied the audio; Whisper, task
+extraction, and local storage ran for real.
 
-![Catch UI walkthrough, captured November 4, 2026](docs/demo/current-workspace.gif)
+[Watch the two-minute desktop demo](docs/demo/main-workflow.mp4). The silent
+video shows recording, transcription, task saving, and a labeled cut to the
+saved results after restarting Catch. The GIF below is a screenshot montage.
+
+![Catch walkthrough, captured November 15, 2026](docs/demo/current-workspace.gif)
 
 - [Recording consent](docs/screenshots/recording-consent.jpg)
+- [Lecture permission](docs/screenshots/recording-permission.jpg)
+- [Model settings](docs/screenshots/model-settings.jpg)
 - [Recording workspace](docs/screenshots/recording-workspace.jpg)
+- [Accepted task awaiting save](docs/screenshots/task-pending.jpg)
+- [Saved tasks and playback](docs/screenshots/saved-tasks.jpg)
+- [Reopened transcript and tasks](docs/screenshots/recording-result.jpg)
 - [Notebook dashboard](docs/screenshots/notebook-dashboard.jpg)
 - [Editable notebook session](docs/screenshots/session-editor.jpg)
 - [Manual to-do list](docs/screenshots/todo-list.jpg)
@@ -211,8 +222,9 @@ See the [Whisper checks](docs/transcription.md#real-model-check) and
 produced all three intended tasks on WebGPU, plus false suggestions. The
 CPU-only pass found two of the three.
 
-TODO: Add the submission video link here and submit it on Canvas with the
-repository link. See the [demo guide](docs/demo.md).
+TODO: Upload the video and submit its accessible link on Canvas with the
+repository link. The [demo guide](docs/demo.md) has reproduction steps and
+capture limitations.
 
 ## Technical Stack
 

@@ -3,6 +3,78 @@
 This log records commands that were actually run for issue #15. It does not
 turn mocked or packaging checks into product-feature evidence.
 
+## November 15, 2026 - current main demo
+
+Baseline: fetched `main` at `8f1f480695d49421f456ab1b5fbaab38698287ab`.
+Environment: macOS 26.6.2 arm64, Apple M5, Node.js 24.13.0, npm 11.6.2.
+Application source, shared contracts, security configuration, and dependencies
+are unchanged. Unmerged live-audio branch changes are not included.
+
+The [demo guide](demo.md) links the refreshed media and repeatable synthetic
+input procedure. This used the real Electron app started with `npm start`, an
+isolated temporary profile, Whisper Base English, the Qwen task model, and real
+IPC/audio/SQLite storage. Only the microphone input was substituted with a
+generated-audio `MediaStream`. No private lecture or physical microphone was
+recorded, and no model outputs or saved task lists were injected.
+
+Observed results:
+
+- Accepting the first-run disclosure left capture idle. The professor-permission
+  checkbox was required separately for each synthetic recording.
+- A 45.580688-second, mono 16 kHz, 16-bit PCM macOS-voice fixture produced two
+  completed recordings whose timers showed 47 and 51 seconds.
+- Live captions and task suggestions appeared. The UI reported GPU
+  transcription and displayed approximately 0.3–0.4 seconds of caption lag
+  during the warm runs. These UI readings are not a formal latency benchmark.
+- A report task accepted during recording was shown as pending, then saved
+  when Stop completed. Reading and quiz tasks accepted after processing saved
+  too. Each recording contained three accepted tasks, with November 20 and
+  November 23 deadlines on the report and quiz.
+- Same-session playback advanced to 0:14 and Pause worked. This does not
+  establish playback from reopened history.
+- After a full quit/relaunch, both History entries reopened with their actual
+  transcripts and all three accepted tasks. Unaccepted suggestions were gone.
+  A read-only query of the profile's SQLite file independently found two
+  recordings, two nonempty transcripts, six tasks, and four dated tasks.
+- Settings showed Base and Tiny as supported choices. The separate notebook
+  rendered, a synthetic manual note was edited, and manual to-dos rendered.
+  These are not saved recording transcript/task editing checks.
+
+Automated and media checks for this refresh:
+
+- `npm test`: 31 files and 409 tests passed.
+- `npm run typecheck`, `npm run lint`,
+  `node --check docs/demo/synthetic-input.js`, and `git diff --check`: passed.
+- All 36 local links, image/video references, and heading anchors in the changed
+  Markdown resolved. The README introduction and complete Team section still
+  match the original byte for byte.
+- Ten 1200-pixel-wide JPEG screenshots were checked. The GIF has nine frames
+  with a 2.5-second delay each. Sampled video frames at the beginning, during
+  live capture, and after restart were visually reviewed, including the captions.
+- The exported MP4 decoded successfully at 1360 × 940 with a 119.97-second
+  duration. Its restart cut is at 99.98 seconds, as the visible caption states.
+
+Capture and setup limitations:
+
+- The app initially opened minimized, so window captures froze on an older
+  surface. A user-approved local macOS helper restored only Catch's window.
+- Chromium's fake-file input returned silence. Its audio service emitted
+  `Failed to read … as input to the fake device.` (temporary fixture path
+  redacted). The app correctly rejected that attempt without creating a row;
+  another silent attempt was cancelled. The successful runs used the
+  documented development-only test-input script. The sandbox stayed enabled.
+- Models produced recognition errors, duplicate suggestions, and
+  false suggestions. Finding the three intended tasks on this synthetic clip
+  is not an accuracy result for natural speech or classroom recordings.
+- The video has no audio track. It joins a continuous cached-model workflow
+  segment to a separate post-restart segment at approximately 1:40, with a
+  visible caption identifying that cut. No desktop or restart interval is
+  included. The GIF is a nine-frame montage of actual app screenshots.
+- Hardware microphone release, saved transcript/task editing, reopened audio
+  playback, permanent deletion, offline inference, CPU/WASM behavior, 75-minute
+  operation, and Windows/Linux installers were not verified by this capture.
+  Issue #15 and the remaining pilot checks stay open.
+
 ## November 4, 2026 - rebase and current UI refresh
 
 Baseline: `main` at `cc31f59`, including silent/short recording rejection and
