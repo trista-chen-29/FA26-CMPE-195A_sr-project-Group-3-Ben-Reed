@@ -17,6 +17,7 @@ import {
   Plus,
   Search,
   Settings2,
+  Trash2,
   X,
 } from 'lucide-react';
 
@@ -56,20 +57,25 @@ import {
 import { getWorkspaceApi } from './workspace/preview-api';
 import { RecordingWorkspace } from './workspace/recording-workspace';
 
-type Course = 'All courses' | 'Computer science' | 'Design studies' | 'General';
 type Color = 'sage' | 'pink' | 'lavender';
+type Course = { name: string; color: Color };
 type Session = {
   id: string;
   title: string;
-  course: Exclude<Course, 'All courses'>;
+  course: string;
   date: string;
   duration: string;
   notes: string;
   color: Color;
 };
 type Task = { id: string; title: string; course: string; done: boolean };
-type Notebook = { sessions: Session[]; tasks: Task[]; name: string };
-type DialogKind = 'session' | 'task' | 'settings' | null;
+type Notebook = {
+  sessions: Session[];
+  tasks: Task[];
+  name: string;
+  courses: Course[];
+};
+type DialogKind = 'session' | 'task' | 'settings' | 'course' | null;
 type View = 'Recording workspace' | 'My notebook' | 'To-dos';
 type PendingModelDownload = {
   model: TranscriptionModelId;
@@ -77,19 +83,31 @@ type PendingModelDownload = {
 };
 
 const storageKey = 'catch-notebook-v1';
-const courses: Course[] = [
-  'All courses',
-  'Computer science',
-  'Design studies',
-  'General',
+// The filter's "no filter" value, so no course may use this name.
+const allCourses = 'All courses';
+const courseNameMax = 60;
+const colors: Color[] = ['sage', 'pink', 'lavender'];
+const defaultCourses: Course[] = [
+  { name: 'Computer science', color: 'sage' },
+  { name: 'Design studies', color: 'pink' },
+  { name: 'General', color: 'lavender' },
 ];
 const colorClasses: Record<Color, string> = {
   sage: 'border-sage/25 bg-sage/10 text-sage',
   pink: 'border-pink/30 bg-pink/10 text-pink',
   lavender: 'border-lavender/30 bg-lavender/10 text-lavender',
 };
+const dotClasses: Record<Color, string> = {
+  sage: 'bg-sage',
+  pink: 'bg-pink',
+  lavender: 'bg-lavender',
+};
+const sameName = (a: string, b: string) =>
+  a.toLocaleLowerCase() === b.toLocaleLowerCase();
+const nextColor = (courses: Course[]) => colors[courses.length % colors.length];
 const starter: Notebook = {
   name: 'Emily',
+  courses: defaultCourses,
   sessions: [
     {
       id: 'sample-1',
@@ -153,38 +171,60 @@ function loadNotebook(): Notebook {
       Array.isArray(saved.sessions) &&
       Array.isArray(saved.tasks)
     )
-      return saved;
+      return { ...saved, courses: savedCourses(saved) };
   } catch {
     /* A corrupt preview must not prevent the app opening. */
   }
   return starter;
+}
+// Notebooks saved before courses were editable have no course list, so rebuild
+// one that still covers every course their sessions and tasks use.
+function savedCourses(saved: {
+  courses?: unknown;
+  sessions: { course?: unknown }[];
+  tasks: { course?: unknown }[];
+}): Course[] {
+  if (
+    Array.isArray(saved.courses) &&
+    saved.courses.length > 0 &&
+    saved.courses.every(
+      (course) =>
+        typeof course?.name === 'string' && colors.includes(course.color),
+    )
+  )
+    return saved.courses;
+  const courses = [...defaultCourses];
+  for (const item of [...saved.sessions, ...saved.tasks]) {
+    const name = item.course;
+    if (
+      typeof name === 'string' &&
+      !courses.some((course) => sameName(course.name, name))
+    )
+      courses.push({ name, color: nextColor(courses) });
+  }
+  return courses;
 }
 const shortDate = (date: string) =>
   new Date(date).toLocaleDateString(undefined, {
     month: 'short',
     day: 'numeric',
   });
-const colorFor = (course: Exclude<Course, 'All courses'>): Color =>
-  course === 'Computer science'
-    ? 'sage'
-    : course === 'Design studies'
-      ? 'pink'
-      : 'lavender';
 const formatMegabytes = (bytes: number) =>
   `${Math.max(1, Math.ceil(bytes / 1_000_000))} MB`;
 
 export default function App() {
   const transcriptionModelLabelId = useId();
   const transcriptionModelDescriptionId = useId();
+  const courseNameErrorId = useId();
   const [notebook, setNotebook] = useState<Notebook>(loadNotebook);
   const [view, setView] = useState<View>('Recording workspace');
-  const [course, setCourse] = useState<Course>('All courses');
+  const [course, setCourse] = useState(allCourses);
   const [query, setQuery] = useState('');
   const [activeId, setActiveId] = useState<string | null>(null);
   const [dialog, setDialog] = useState<DialogKind>(null);
   const [title, setTitle] = useState('');
-  const [newCourse, setNewCourse] =
-    useState<Exclude<Course, 'All courses'>>('Computer science');
+  const [newCourse, setNewCourse] = useState(notebook.courses[0].name);
+  const [courseToDelete, setCourseToDelete] = useState<string | null>(null);
   const [message, setMessage] = useState('');
   const [saveFailed, setSaveFailed] = useState(false);
   const [transcriptionModel, setTranscriptionModel] =
@@ -205,14 +245,14 @@ export default function App() {
   const done = notebook.tasks.filter((task) => task.done).length;
   const sessions = notebook.sessions.filter(
     (session) =>
-      (course === 'All courses' || course === session.course) &&
+      (course === allCourses || course === session.course) &&
       `${session.title} ${session.notes} ${session.course}`
         .toLowerCase()
         .includes(query.toLowerCase()),
   );
   const tasks = notebook.tasks.filter(
     (task) =>
-      (course === 'All courses' || course === task.course) &&
+      (course === allCourses || course === task.course) &&
       `${task.title} ${task.course}`
         .toLowerCase()
         .includes(query.toLowerCase()),
@@ -239,6 +279,34 @@ export default function App() {
     setView(next);
     setActiveId(null);
     setQuery('');
+  };
+  const trimmedTitle = title.trim();
+  const courseNameTaken =
+    dialog === 'course' &&
+    (sameName(trimmedTitle, allCourses) ||
+      notebook.courses.some((item) => sameName(item.name, trimmedTitle)));
+  const deleting = courseToDelete
+    ? {
+        sessions: notebook.sessions.filter(
+          (session) => session.course === courseToDelete,
+        ).length,
+        tasks: notebook.tasks.filter((task) => task.course === courseToDelete)
+          .length,
+      }
+    : null;
+  const deleteCourse = (name: string) => {
+    const remaining = notebook.courses.filter((item) => item.name !== name);
+    if (!remaining.length) return;
+    setNotebook((previous) => ({
+      ...previous,
+      courses: previous.courses.filter((item) => item.name !== name),
+      sessions: previous.sessions.filter((session) => session.course !== name),
+      tasks: previous.tasks.filter((task) => task.course !== name),
+    }));
+    if (course === name) setCourse(allCourses);
+    if (newCourse === name) setNewCourse(remaining[0].name);
+    if (active?.course === name) setActiveId(null);
+    setCourseToDelete(null);
   };
   const openDialog = (kind: Exclude<DialogKind, null>) => {
     setTitle(kind === 'settings' ? notebook.name : '');
@@ -348,6 +416,16 @@ export default function App() {
       }
       setNotebook((previous) => ({ ...previous, name: title.trim() }));
     }
+    if (dialog === 'course') {
+      if (courseNameTaken) return;
+      setNotebook((previous) => ({
+        ...previous,
+        courses: [
+          ...previous.courses,
+          { name: trimmedTitle, color: nextColor(previous.courses) },
+        ],
+      }));
+    }
     if (dialog === 'task')
       setNotebook((previous) => ({
         ...previous,
@@ -368,7 +446,9 @@ export default function App() {
         course: newCourse,
         date: new Date().toISOString(),
         duration: 'Written notes',
-        color: colorFor(newCourse),
+        color:
+          notebook.courses.find((item) => item.name === newCourse)?.color ??
+          'lavender',
         notes: '',
       };
       setNotebook((previous) => ({
@@ -435,7 +515,9 @@ export default function App() {
       ? 'Settings'
       : dialog === 'task'
         ? 'New to-do'
-        : 'New session';
+        : dialog === 'course'
+          ? 'New course'
+          : 'New session';
 
   return (
     <div className="min-h-screen bg-background text-foreground lg:flex">
@@ -479,35 +561,50 @@ export default function App() {
           ))}
         </nav>
         <div className="mt-8 hidden lg:block">
-          <div className="mb-3 flex items-center justify-between px-2 text-[10px] font-semibold tracking-[.18em] text-muted-foreground">
+          <div className="mb-3 flex items-center justify-between pl-2 text-[10px] font-semibold tracking-[.18em] text-muted-foreground">
             <span>MY COURSES</span>
-            <BookOpen size={14} />
+            <Button
+              aria-label="Add course"
+              size="icon-xs"
+              variant="ghost"
+              onClick={() => openDialog('course')}
+            >
+              <Plus />
+            </Button>
           </div>
-          <div className="grid gap-1">
-            {courses.slice(1).map((item, index) => (
-              <Button
-                className="justify-start gap-3 text-xs"
-                key={item}
-                variant={course === item ? 'secondary' : 'ghost'}
-                onClick={() => {
-                  setCourse(course === item ? 'All courses' : item);
-                  navigate('My notebook');
-                }}
-              >
-                <span
-                  className={cn(
-                    'size-2 rounded-sm',
-                    index === 0
-                      ? 'bg-sage'
-                      : index === 1
-                        ? 'bg-pink'
-                        : 'bg-lavender',
-                  )}
-                />
-                {item}
-              </Button>
+          <ul className="grid gap-1">
+            {notebook.courses.map((item) => (
+              <li className="group/course flex items-center" key={item.name}>
+                <Button
+                  className="min-w-0 flex-1 justify-start gap-3 text-xs"
+                  variant={course === item.name ? 'secondary' : 'ghost'}
+                  onClick={() => {
+                    setCourse(course === item.name ? allCourses : item.name);
+                    navigate('My notebook');
+                  }}
+                >
+                  <span
+                    className={cn(
+                      'size-2 shrink-0 rounded-sm',
+                      dotClasses[item.color],
+                    )}
+                  />
+                  <span className="truncate">{item.name}</span>
+                </Button>
+                {notebook.courses.length > 1 && (
+                  <Button
+                    aria-label={`Delete ${item.name}`}
+                    className="opacity-0 group-hover/course:opacity-100 focus-visible:opacity-100"
+                    size="icon-xs"
+                    variant="ghost"
+                    onClick={() => setCourseToDelete(item.name)}
+                  >
+                    <Trash2 />
+                  </Button>
+                )}
+              </li>
             ))}
-          </div>
+          </ul>
         </div>
         <div className="mt-5 flex items-center gap-2 border-t border-sidebar-border pt-4 lg:mt-auto">
           <Button
@@ -617,22 +714,22 @@ export default function App() {
                   <div
                     aria-label="Filter by course"
                     className="flex flex-wrap gap-1"
+                    role="group"
                   >
-                    {courses.map((item) => (
-                      <Button
-                        className="h-8"
-                        key={item}
-                        size="sm"
-                        variant={course === item ? 'secondary' : 'ghost'}
-                        onClick={() => setCourse(item)}
-                      >
-                        {item === 'Computer science'
-                          ? 'CS'
-                          : item === 'Design studies'
-                            ? 'Design'
-                            : item}
-                      </Button>
-                    ))}
+                    {[allCourses, ...notebook.courses.map((c) => c.name)].map(
+                      (item) => (
+                        <Button
+                          aria-pressed={course === item}
+                          className="h-8"
+                          key={item}
+                          size="sm"
+                          variant={course === item ? 'secondary' : 'ghost'}
+                          onClick={() => setCourse(item)}
+                        >
+                          {item}
+                        </Button>
+                      ),
+                    )}
                   </div>
                   <div className="relative w-full sm:w-60">
                     <Search className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" />
@@ -803,10 +900,16 @@ export default function App() {
                 ? 'Your name'
                 : dialog === 'task'
                   ? 'What would you like to do?'
-                  : 'Session title'}
+                  : dialog === 'course'
+                    ? 'Course name'
+                    : 'Session title'}
               <Input
                 required
-                maxLength={120}
+                aria-describedby={
+                  courseNameTaken ? courseNameErrorId : undefined
+                }
+                aria-invalid={courseNameTaken || undefined}
+                maxLength={dialog === 'course' ? courseNameMax : 120}
                 value={title}
                 onChange={(event) => setTitle(event.target.value)}
                 placeholder={
@@ -814,10 +917,22 @@ export default function App() {
                     ? 'Your name'
                     : dialog === 'task'
                       ? 'e.g. Review this week’s notes'
-                      : 'e.g. Introduction to algorithms'
+                      : dialog === 'course'
+                        ? 'e.g. Linear algebra'
+                        : 'e.g. Introduction to algorithms'
                 }
               />
             </label>
+            {courseNameTaken && (
+              <p
+                className="-mt-3 text-xs text-destructive"
+                id={courseNameErrorId}
+              >
+                {sameName(trimmedTitle, allCourses)
+                  ? `“${allCourses}” is reserved. Choose another name.`
+                  : 'You already have a course with this name.'}
+              </p>
+            )}
             {dialog === 'settings' && (
               <div className="grid gap-2">
                 <label
@@ -922,22 +1037,22 @@ export default function App() {
                 )}
               </div>
             )}
-            {dialog !== 'settings' && (
+            {(dialog === 'session' || dialog === 'task') && (
               <label className="grid gap-2 text-sm font-medium">
                 Course
                 <Select
                   value={newCourse}
-                  onValueChange={(value) =>
-                    setNewCourse(value as typeof newCourse)
-                  }
+                  onValueChange={(value) => {
+                    if (typeof value === 'string') setNewCourse(value);
+                  }}
                 >
                   <SelectTrigger className="w-full bg-card">
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
-                    {courses.slice(1).map((item) => (
-                      <SelectItem key={item} value={item}>
-                        {item}
+                    {notebook.courses.map((item) => (
+                      <SelectItem key={item.name} value={item.name}>
+                        {item.name}
                       </SelectItem>
                     ))}
                   </SelectContent>
@@ -947,7 +1062,8 @@ export default function App() {
             <Button
               className="mt-2 h-10"
               disabled={
-                !title.trim() ||
+                !trimmedTitle ||
+                courseNameTaken ||
                 settingsLoading ||
                 settingsSaving ||
                 (dialog === 'settings' &&
@@ -966,10 +1082,43 @@ export default function App() {
                     : 'Save changes'
                 : dialog === 'task'
                   ? 'Add to-do'
-                  : 'Create session'}
+                  : dialog === 'course'
+                    ? 'Add course'
+                    : 'Create session'}
               <ArrowUpRight data-icon="inline-end" size={17} />
             </Button>
           </form>
+        </DialogContent>
+      </Dialog>
+      <Dialog
+        open={Boolean(courseToDelete)}
+        onOpenChange={(open) => !open && setCourseToDelete(null)}
+      >
+        <DialogContent className="max-w-md border-border bg-popover p-7">
+          <DialogHeader>
+            <DialogTitle className="font-serif text-3xl font-normal">
+              Delete {courseToDelete}?
+            </DialogTitle>
+            <DialogDescription>
+              This also deletes its {deleting?.sessions ?? 0}{' '}
+              {deleting?.sessions === 1 ? 'session' : 'sessions'} and{' '}
+              {deleting?.tasks ?? 0}{' '}
+              {deleting?.tasks === 1 ? 'to-do' : 'to-dos'}. This can’t be
+              undone.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="flex justify-end gap-2">
+            <Button variant="ghost" onClick={() => setCourseToDelete(null)}>
+              Cancel
+            </Button>
+            <Button
+              variant="destructive"
+              onClick={() => courseToDelete && deleteCourse(courseToDelete)}
+            >
+              <Trash2 data-icon="inline-start" />
+              Delete course
+            </Button>
+          </div>
         </DialogContent>
       </Dialog>
       {message && (
