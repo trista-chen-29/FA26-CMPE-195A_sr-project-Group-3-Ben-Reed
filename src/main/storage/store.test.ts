@@ -103,6 +103,125 @@ describe('CatchStore', () => {
     });
   });
 
+  it('persists suggestions across a reopen and deletes them with the recording (#8)', async () => {
+    const store = await storeInTemporaryDirectory();
+    const created = await recording(store);
+    const suggestions = {
+      pending: [
+        {
+          id: 'suggestion-0001',
+          title: 'Lab 3',
+          due: 'Friday',
+          deadline: { date: '2025-10-10', time: null },
+        },
+        {
+          id: 'suggestion-0002',
+          title: 'Bring a calculator',
+          due: 'next class',
+          deadline: null,
+        },
+      ],
+      answered: ['Quiz on recursion'],
+    };
+    const saved = await store.updateRecording({
+      id: created.id,
+      baseRevision: created.revision,
+      suggestions,
+      tasks: [
+        {
+          id: 'task-0001',
+          title: 'Read chapter 4',
+          deadline: null,
+          completed: false,
+          origin: 'extracted',
+        },
+      ],
+    });
+    // A save that leaves suggestions out keeps them.
+    await store.updateRecording({
+      id: created.id,
+      baseRevision: saved.revision,
+      transcript: 'Synthetic fixture transcript.',
+    });
+
+    const reopened = await CatchStore.open(store.paths.root);
+    expect((await reopened.getRecording(created.id))?.suggestions).toEqual(
+      suggestions,
+    );
+    await reopened.deleteRecording(created.id);
+    const SQL = await inlineInitSqlJs();
+    const database = new SQL.Database(
+      new Uint8Array(await readFile(store.paths.database)),
+    );
+    expect(
+      database.exec(
+        `SELECT (SELECT count(*) FROM task_suggestions)
+              + (SELECT count(*) FROM answered_suggestions)
+              + (SELECT count(*) FROM tasks)`,
+      )[0].values[0][0],
+    ).toBe(0);
+  });
+
+  it('upgrades a version 1 database without losing recordings', async () => {
+    const root = await temporaryDirectory();
+    const SQL = await inlineInitSqlJs();
+    const v1 = new SQL.Database();
+    v1.run(
+      `CREATE TABLE schema_version (version INTEGER NOT NULL);
+       INSERT INTO schema_version VALUES (1);
+       CREATE TABLE recordings (
+         id TEXT PRIMARY KEY, title TEXT NOT NULL, started_at INTEGER NOT NULL,
+         time_zone TEXT NOT NULL, duration_ms INTEGER NOT NULL,
+         audio_mime_type TEXT NOT NULL, audio_byte_length INTEGER NOT NULL,
+         transcript TEXT NOT NULL, status TEXT NOT NULL, error_code TEXT,
+         error_message TEXT, revision INTEGER NOT NULL);
+       CREATE TABLE tasks (
+         id TEXT PRIMARY KEY,
+         recording_id TEXT NOT NULL REFERENCES recordings(id) ON DELETE CASCADE,
+         title TEXT NOT NULL, deadline_date TEXT, deadline_time TEXT,
+         completed INTEGER NOT NULL, origin TEXT NOT NULL,
+         position INTEGER NOT NULL);
+       CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+       INSERT INTO settings VALUES ('consentAccepted', 'true');
+       INSERT INTO recordings VALUES ('recording-v1-0001', 'Old lecture',
+         1760000000000, 'UTC', 1000, 'audio/webm', 3, 'Old transcript.',
+         'ready', NULL, NULL, 4);
+       INSERT INTO tasks VALUES ('task-v1-0001', 'recording-v1-0001',
+         'Read chapter 1', NULL, NULL, 0, 'manual', 0);`,
+    );
+    await writeFile(path.join(root, 'catch.sqlite'), v1.export());
+
+    const store = await CatchStore.open(root);
+    expect(await store.getPreferences()).toMatchObject({
+      consentAccepted: true,
+    });
+    expect(await store.getRecording('recording-v1-0001')).toMatchObject({
+      transcript: 'Old transcript.',
+      revision: 4,
+      tasks: [{ id: 'task-v1-0001', title: 'Read chapter 1' }],
+      suggestions: { pending: [], answered: [] },
+    });
+    const upgraded = new SQL.Database(
+      new Uint8Array(await readFile(store.paths.database)),
+    );
+    expect(
+      upgraded.exec('SELECT version FROM schema_version')[0].values,
+    ).toEqual([[2]]);
+  });
+
+  it('refuses a database from a newer app version', async () => {
+    const root = await temporaryDirectory();
+    const SQL = await inlineInitSqlJs();
+    const newer = new SQL.Database();
+    newer.run(
+      'CREATE TABLE schema_version (version INTEGER NOT NULL); INSERT INTO schema_version VALUES (3);',
+    );
+    await writeFile(path.join(root, 'catch.sqlite'), newer.export());
+    await expect(CatchStore.open(root)).rejects.toThrow(
+      'Storage was created by a newer app version.',
+    );
+  });
+
   it('rejects stale saves without replacing the newer transcript', async () => {
     const store = await storeInTemporaryDirectory();
     const created = await recording(store);

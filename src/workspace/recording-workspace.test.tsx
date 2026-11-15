@@ -1691,6 +1691,56 @@ describe('task suggestions', () => {
     ).toHaveLength(25);
   });
 
+  it('fills a dismissed suggestion slot from those left out', async () => {
+    const numbers = Array.from({ length: 26 }, (_, i) => i + 1);
+    whisper.transcribe.mockResolvedValue(
+      whisperResult(numbers.map((n) => `Homework ${n}.`).join(' ')),
+    );
+    taskModel.generate.mockResolvedValue(
+      taskReply(...numbers.map((n) => ({ title: `Homework ${n}` }))),
+    );
+    await recording({ liveTranscript: false });
+    stopRecording();
+    await screen.findByText(/1 more was found but not listed/);
+    expect(
+      screen.queryByRole('button', { name: 'Add Homework 26' }),
+    ).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Dismiss Homework 1' }));
+    await screen.findByRole('button', { name: 'Add Homework 26' });
+    expect(screen.queryByText(/not listed/)).toBeNull();
+  });
+
+  it('keeps suggestions and dismissals after a restart (#8)', async () => {
+    whisper.transcribe.mockResolvedValue(
+      whisperResult('The essay is due Monday. Read chapter 2.'),
+    );
+    taskModel.generate.mockResolvedValue(
+      taskReply({ title: 'Essay' }, { title: 'Read chapter 2' }),
+    );
+    const api = await recording({ liveTranscript: false });
+    stopRecording();
+    fireEvent.click(
+      await screen.findByRole('button', { name: 'Dismiss Essay' }),
+    );
+    await waitFor(async () => {
+      const [stored] = unwrap(await api.listRecordings());
+      expect(
+        unwrap(await api.getRecording(stored.id)).suggestions.answered,
+      ).toEqual(['Essay']);
+    });
+
+    // A new window on the same storage, as after quitting and reopening.
+    cleanup();
+    render(<RecordingWorkspace api={api} preview={false} />);
+    fireEvent.click(
+      await screen.findByRole('button', { name: /Untitled lecture/ }),
+    );
+    expect(
+      await screen.findByRole('button', { name: 'Add Read chapter 2' }),
+    ).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Add Essay' })).toBeNull();
+  });
+
   it('keeps recording and transcribing when the task model cannot load', async () => {
     taskModel.prepare.mockRejectedValue(new Error('offline'));
     taskModel.load.mockRejectedValue(new Error('offline'));

@@ -11,17 +11,25 @@ fixed-target `storage:reveal` API.
 | `recordings`  | `recordings/`                               |
 | `diagnostics` | `catch-diagnostics.log`                     |
 
-## Schema version 1
+## Schema version 2
 
 `schema_version` contains the current schema version. Existing databases are
-opened in place; an absent database is created with version `1`. A database
-from a newer version is rejected instead of overwritten.
+opened in place; an absent database is created with version `2`. A version 1
+database gains the two suggestion tables below and is marked version `2`;
+nothing already saved is rewritten. A database from a newer version is
+rejected instead of overwritten, so an older Catch refuses a version 2 file.
 
 `recordings` holds generated recording IDs, user-editable metadata, transcript,
 processing state, error code/message, and a revision number. `tasks` holds its
 generated ID, title, optional wall-clock deadline, completion state, origin
-(`manual` or `extracted`), order, and its required `recording_id`. The foreign
-key cascades on recording deletion. `settings` holds the known boolean keys
+(`manual` or `extracted`), order, and its required `recording_id`.
+`task_suggestions` (version 2, #8) holds tasks the model found that the student
+hasn't added or dismissed yet: ID, title, the due phrase as spoken, optional
+deadline and order. `answered_suggestions` holds the titles already added or
+dismissed, so a later pass doesn't suggest them again. All three cascade on
+recording deletion. sql.js turns foreign keys off on every `export()`, so each
+transaction turns them back on first; without that, a deleted recording's task
+and suggestion rows stayed in the file. `settings` holds the known boolean keys
 `consentAccepted` and `liveTranscript`, initialized from the shared application
 defaults without replacing values already stored by the user.
 
