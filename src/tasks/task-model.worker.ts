@@ -17,6 +17,7 @@ import { splitOnnx } from './split-onnx';
 import {
   loadWithFallback,
   pickTaskDevice,
+  runWithFallback,
   TASK_MODEL,
   type FromTaskWorker,
   type TaskBackend,
@@ -62,6 +63,7 @@ type Generator = {
       past_key_values: PastKeyValues;
     }>;
   };
+  dispose(): Promise<void>;
 };
 
 const MODEL_FILE = 'model_q4f16.onnx';
@@ -289,6 +291,21 @@ async function reply(model: Generator, messages: ChatMessage[]) {
   );
 }
 
+// After a GPU failure mid-run, every later request uses WASM too. The cached
+// prompt came from the GPU session, so the WASM one builds its own.
+async function moveToWasm(gpu: Generator) {
+  await gpu.dispose().catch(() => {});
+  promptCache = undefined;
+  loading = createModel('wasm', false).then((model) => ({
+    model: model as unknown as Generator,
+    backend: 'wasm' as const,
+  }));
+  loading.catch(() => {
+    loading = undefined;
+  });
+  return loading;
+}
+
 let queue = Promise.resolve();
 self.onmessage = (event: MessageEvent<ToTaskWorker>) => {
   const message = event.data;
@@ -310,12 +327,13 @@ self.onmessage = (event: MessageEvent<ToTaskWorker>) => {
       return;
     }
     try {
-      const { model } = await load();
-      post({
-        type: 'generated',
-        id: message.id,
-        text: await reply(model, message.messages),
-      });
+      const current = await load();
+      const text = await runWithFallback(
+        current,
+        (model) => reply(model, message.messages),
+        () => moveToWasm(current.model),
+      );
+      post({ type: 'generated', id: message.id, text });
     } catch {
       post({ type: 'generate-failed', id: message.id });
     }

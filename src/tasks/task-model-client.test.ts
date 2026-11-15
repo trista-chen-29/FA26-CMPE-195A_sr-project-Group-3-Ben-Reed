@@ -3,6 +3,7 @@ import { TaskModelClient } from './task-model-client';
 import {
   loadWithFallback,
   pickTaskDevice,
+  runWithFallback,
   type FromTaskWorker,
   type ToTaskWorker,
 } from './task-model-protocol';
@@ -204,5 +205,39 @@ describe('loadWithFallback', () => {
       'init failed',
     );
     expect(create).toHaveBeenCalledOnce();
+  });
+});
+
+describe('runWithFallback', () => {
+  const run = vi.fn(async (model: string) => {
+    if (model === 'gpu') throw new Error('GPU device lost');
+    return `ran on ${model}`;
+  });
+
+  it('retries a failed GPU run once on WASM', async () => {
+    const toWasm = vi.fn(async () => ({ model: 'wasm' }));
+    expect(
+      await runWithFallback({ model: 'gpu', backend: 'webgpu' }, run, toWasm),
+    ).toBe('ran on wasm');
+    expect(toWasm).toHaveBeenCalledOnce();
+  });
+
+  it('does not switch when the GPU run succeeds', async () => {
+    const toWasm = vi.fn(async () => ({ model: 'wasm' }));
+    expect(
+      await runWithFallback({ model: 'ok', backend: 'webgpu' }, run, toWasm),
+    ).toBe('ran on ok');
+    expect(toWasm).not.toHaveBeenCalled();
+  });
+
+  it('reports a failed WASM run as is', async () => {
+    const toWasm = vi.fn(async () => ({ model: 'wasm' }));
+    const fails = vi.fn(async () => {
+      throw new Error('out of memory');
+    });
+    await expect(
+      runWithFallback({ model: 'wasm', backend: 'wasm' }, fails, toWasm),
+    ).rejects.toThrow('out of memory');
+    expect(toWasm).not.toHaveBeenCalled();
   });
 });
