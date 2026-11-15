@@ -103,7 +103,12 @@ it('preserves notebook search and course filters after leaving the workspace', a
   fireEvent.change(screen.getByRole('textbox', { name: 'Search sessions' }), {
     target: { value: '' },
   });
-  fireEvent.click(screen.getByRole('button', { name: 'Design' }));
+  fireEvent.click(
+    within(screen.getByRole('group', { name: 'Filter by course' })).getByRole(
+      'button',
+      { name: 'Design studies' },
+    ),
+  );
   expect(
     screen.getByRole('button', { name: /Designing with a human in mind/ }),
   ).toBeTruthy();
@@ -132,6 +137,141 @@ it('preserves adding and completing notebook tasks', async () => {
       .getByRole('button', { name: 'Uncomplete Synthetic regression task' })
       .getAttribute('aria-pressed'),
   ).toBe('true');
+});
+
+async function addCourse(name: string) {
+  fireEvent.click(screen.getByRole('button', { name: 'Add course' }));
+  const dialog = await screen.findByRole('dialog', { name: 'New course' });
+  fireEvent.change(
+    within(dialog).getByRole('textbox', { name: 'Course name' }),
+    {
+      target: { value: name },
+    },
+  );
+  return dialog;
+}
+const courseFilter = () =>
+  within(screen.getByRole('group', { name: 'Filter by course' }));
+
+it('adds a course that keeps across a reload and can hold sessions', async () => {
+  const { unmount } = await openNotebook();
+  const dialog = await addCourse('  Synthetic linear algebra  ');
+  fireEvent.click(within(dialog).getByRole('button', { name: 'Add course' }));
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  expect(
+    courseFilter().getByRole('button', { name: 'Synthetic linear algebra' }),
+  ).toBeTruthy();
+
+  unmount();
+  await openNotebook();
+  fireEvent.click(
+    courseFilter().getByRole('button', { name: 'Synthetic linear algebra' }),
+  );
+  expect(
+    screen.queryByRole('button', {
+      name: /A little introduction to algorithms/,
+    }),
+  ).toBeNull();
+  expect(
+    screen.getByRole('button', { name: 'Delete Synthetic linear algebra' }),
+  ).toBeTruthy();
+});
+
+it('rejects duplicate and reserved course names', async () => {
+  await openNotebook();
+  const dialog = await addCourse('computer SCIENCE');
+  const submit = within(dialog).getByRole('button', { name: 'Add course' });
+  expect(within(dialog).getByText(/already have a course/)).toBeTruthy();
+  expect((submit as HTMLButtonElement).disabled).toBe(true);
+  fireEvent.change(
+    within(dialog).getByRole('textbox', { name: 'Course name' }),
+    {
+      target: { value: 'All courses' },
+    },
+  );
+  expect(within(dialog).getByText(/is reserved/)).toBeTruthy();
+  expect((submit as HTMLButtonElement).disabled).toBe(true);
+});
+
+it('deletes a course with its sessions and to-dos after confirming', async () => {
+  const { unmount } = await openNotebook();
+  fireEvent.click(
+    screen.getByRole('button', { name: 'Delete Design studies' }),
+  );
+  const dialog = await screen.findByRole('dialog', {
+    name: 'Delete Design studies?',
+  });
+  expect(dialog.textContent).toContain('1 session and 1 to-do.');
+  fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  expect(
+    screen.getByRole('button', { name: /Designing with a human in mind/ }),
+  ).toBeTruthy();
+
+  fireEvent.click(
+    screen.getByRole('button', { name: 'Delete Design studies' }),
+  );
+  fireEvent.click(
+    within(
+      await screen.findByRole('dialog', { name: 'Delete Design studies?' }),
+    ).getByRole('button', { name: 'Delete course' }),
+  );
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  unmount();
+
+  await openNotebook();
+  expect(
+    courseFilter().queryByRole('button', { name: 'Design studies' }),
+  ).toBeNull();
+  expect(
+    screen.queryByRole('button', { name: /Designing with a human in mind/ }),
+  ).toBeNull();
+  expect(
+    screen.queryByRole('button', { name: /Sketch 3 everyday objects/ }),
+  ).toBeNull();
+  expect(
+    screen.getByRole('button', { name: /A little introduction to algorithms/ }),
+  ).toBeTruthy();
+});
+
+it('keeps at least one course', async () => {
+  await openNotebook();
+  for (const name of ['Computer science', 'Design studies']) {
+    fireEvent.click(screen.getByRole('button', { name: `Delete ${name}` }));
+    fireEvent.click(
+      within(
+        await screen.findByRole('dialog', { name: `Delete ${name}?` }),
+      ).getByRole('button', { name: 'Delete course' }),
+    );
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  }
+  expect(screen.queryByRole('button', { name: /^Delete General/ })).toBeNull();
+});
+
+it('rebuilds the course list for a notebook saved before courses were editable', async () => {
+  localStorage.setItem(
+    'catch-notebook-v1',
+    JSON.stringify({
+      name: 'Synthetic',
+      sessions: [],
+      tasks: [
+        {
+          id: 'synthetic-task',
+          title: 'Synthetic task',
+          course: 'Synthetic history',
+          done: false,
+        },
+      ],
+    }),
+  );
+  await openNotebook();
+  for (const name of [
+    'Computer science',
+    'Design studies',
+    'General',
+    'Synthetic history',
+  ])
+    expect(courseFilter().getByRole('button', { name })).toBeTruthy();
 });
 
 it('preserves notebook settings across a reload', async () => {
