@@ -16,112 +16,198 @@ and helps students keep track of what comes next.
 
 ---
 
-## Problem Statement
+## Project Description
 
-Students can miss assignment details and important context while balancing
-listening, note-taking, and other responsibilities during a lecture. Cloud
-recording tools can also create privacy concerns for classroom content.
+Students can miss assignment details while balancing listening and note-taking,
+and cloud recording tools can raise privacy concerns for classroom content.
+Catch is a privacy-first desktop app that records with permission, transcribes
+on-device, and suggests tasks and deadlines for students to review and save.
+Lecture audio, transcripts, and tasks stay on the student's computer.
 
-## Solution
+## Proof of Concept Scope
 
-Catch is a local-first Electron application. The current app records audio
-after explicit consent, saves it on the device, and uses a local Whisper model
-for live and final transcription. The pilot goal is to turn that transcript
-into an editable, saved task list that students can verify before relying on.
+The PoC focuses on connecting microphone capture, local speech and task models,
+and durable storage in one desktop workflow. Its checkable goal is: record a
+short synthetic lecture after consent, produce a local transcript, add a
+suggested task, and reopen the saved transcript and task after restarting Catch.
 
-### Key Features
+The current implementation includes:
 
-- Intentional recording with consent, a timer, level meter, Stop, and Cancel.
-- On-device Whisper transcription with WebGPU and multi-threaded WASM paths.
-- Local SQLite metadata and audio-file storage behind validated IPC.
-- Saved recording history plus a separate notebook and manual to-do workspace.
-- No Catch server, telemetry, analytics, or upload of lecture content.
+- Explicit Start, Stop, and Cancel controls, a timer, and a microphone meter.
+- A first-run disclosure and professor-permission confirmation before every
+  recording. Accepting the disclosure alone does not start the microphone.
+- Local Whisper transcription, optional live captions, model download progress,
+  cached models, and WebGPU/WASM execution paths.
+- Local task suggestions with deadlines, **Add**/**Dismiss** controls, and saved
+  accepted tasks attached to their recording. Unaccepted suggestions are kept
+  only for the current app session.
+- Local audio files and SQLite recordings, transcripts, tasks, and preferences
+  accessed through validated IPC.
 
----
+Prior short real-model measurements and their limitations are linked under
+[Demo](#demo). They do not establish classroom accuracy or the full pilot gate.
+Saved transcript/task editing, recording deletion controls, crash recovery,
+bounded long-lecture decoding, and verified 75-minute operation remain open
+Semester 1 work. Three-platform installer verification is also incomplete.
 
-## Demo
+**My notebook** contains separate notes and manual to-dos stored in renderer
+`localStorage`. Its sample content and editable notes are not tasks extracted
+from recordings.
 
-See the [demo guide](docs/demo.md) for a synthetic-content walkthrough and the
-remaining pilot-demo limitations.
+## System Architecture
 
-![Current Catch walkthrough](docs/demo/current-workspace.gif)
-
-**Live Demo:** Not deployed. Catch runs as a local desktop application.
-
----
-
-## Screenshots
-
-| Feature           | Screenshot                                                       |
-| ----------------- | ---------------------------------------------------------------- |
-| Recording consent | ![Recording consent](docs/screenshots/recording-consent.jpg)     |
-| Active recording  | ![Recording workspace](docs/screenshots/recording-workspace.jpg) |
-| Notebook          | ![Notebook dashboard](docs/screenshots/notebook-dashboard.jpg)   |
-| Editable session  | ![Editable session](docs/screenshots/session-editor.jpg)         |
-| Manual to-do list | ![To-do list](docs/screenshots/todo-list.jpg)                    |
-
-Captured November 4, 2026, from `main` with an isolated `Demo student` profile
-and Chromium's fake media device. No real lecture or microphone content appears
-in these assets.
-
----
-
-## Tech Stack
-
-| Category           | Technology                                        |
-| ------------------ | ------------------------------------------------- |
-| Desktop / frontend | Electron, React, TypeScript, Tailwind CSS, shadcn |
-| Build              | Electron Forge and Vite                           |
-| Local data         | SQLite through `sql.js` and local audio files     |
-| Transcription      | Transformers.js and `whisper-base.en`             |
-| Validation         | zod schemas and a typed preload/IPC boundary      |
-| Quality            | Vitest, Testing Library, oxlint, and oxfmt        |
-
-Exact versions are recorded in `package.json` and `package-lock.json`. See the
-[architecture guide](docs/architecture.md) for the process and data flow.
-
----
-
-## Privacy
-
-Catch keeps lecture audio, transcripts and tasks on your computer and asks you
-to confirm your professor's permission before every recording. See the
-[privacy policy](docs/privacy-policy.md) for what is stored, where, for how
-long, and how to delete it.
-
----
-
-## Getting Started
-
-### Prerequisites
-
-- Git
-- Node.js 24 (pinned in `.nvmrc`; Node.js 22.12 or newer is accepted by the
-  current package engine)
-- npm
-
-### Installation
-
-```bash
-git clone https://github.com/SJSU-CMPE-195/FA26-CMPE-195A_sr-project-Group-3-Ben-Reed.git catch
-cd catch
-nvm use
-npm ci
+```mermaid
+flowchart LR
+  MIC[Microphone after consent] --> UI[React recording workspace]
+  UI <--> WHISPER[Local Whisper worker]
+  UI <--> TASKS[Local task-model worker]
+  UI <--> BRIDGE[Typed window.api preload bridge]
+  BRIDGE <--> MAIN[Electron main: validated IPC]
+  MAIN <--> DB[(SQLite: transcript, accepted tasks, settings)]
+  MAIN <--> AUDIO[(Local audio files)]
+  UI --> NOTEBOOK[Separate notebook: localStorage]
 ```
 
-See the [installation guide](docs/installation.md) for packaging and platform
-limitations.
+`MediaRecorder` audio chunks are written through the preload bridge to main;
+the renderer also supplies PCM to the Whisper worker for live captions. After
+Stop, Catch reads and decodes the saved clip for final transcription, then scans
+the transcript with the task model. Choosing **Add** persists an accepted task
+through the same validated storage boundary. Main checks IPC payloads and the
+sender; the renderer receives named methods rather than Node or raw IPC access.
+There is no Catch application server or HTTP API.
 
-### Running Locally
+```text
+src/
+  main.ts, main/      Electron lifecycle, security, IPC, SQLite and audio files
+  preload.ts          Narrow renderer bridge
+  renderer.tsx        React entry point
+  app.tsx             Navigation, notebook, manual to-dos and settings
+  workspace/          Consent, recording, transcript, suggestions and history UI
+  audio/              Capture, decoding and segmentation
+  transcription/      Whisper worker, model selection and live captions
+  tasks/              Task-model worker, extraction, deadlines and fixtures
+  shared/             Typed contracts, API channels and mocks
+  components/ui/      shadcn/Base UI components
+docs/                 Setup, architecture, privacy, demo and evidence
+forge.config.mts      Packaging and Electron security fuses
+vite.*.config.mts     Main, preload and renderer builds
+```
+
+See [storage and IPC](docs/storage.md), [transcription](docs/transcription.md),
+and [task suggestions](docs/task-suggestions.md) for implementation details.
+The [architecture guide](docs/architecture.md) provides additional background;
+its remaining-work list predates task suggestions and per-lecture consent.
+
+## Prerequisites
+
+- Git and npm. npm is included with Node.js.
+- Node.js 24, selected by [`.nvmrc`](.nvmrc). The package engine accepts Node.js
+  22.12 or newer; use Node.js 24 to match CI and the documented setup.
+- A desktop with a graphical session on macOS, Windows, or Linux, plus a
+  microphone and OS microphone permission for the recording walkthrough.
+- Internet access for dependency installation and the first model downloads.
+  No Catch account, API key, paid service, or user-defined environment variable
+  is required.
+
+The default speech model is `onnx-community/whisper-base.en` (roughly 80–210 MB
+depending on backend); Settings also supports `onnx-community/whisper-tiny.en`.
+Task suggestions use `onnx-community/Qwen3-0.6B-ONNX` (roughly 570 MB). Models
+download from Hugging Face when first loaded by the app, separately from
+`npm ci`. Allow both downloads to finish before testing cached offline use.
+Development and packaged apps have separate model caches. See
+[model download and cache behavior](docs/transcription.md#offline-use) and
+[task-model behavior](docs/task-suggestions.md#pipeline).
+
+Hardware minimums are not established. Short macOS and Fedora checks are
+documented, but complete macOS, Windows, and Linux installer/core-workflow
+verification is still pending. See [platform evidence and installation
+limitations](docs/installation.md#current-platform-evidence).
+
+## Installation
+
+1. Clone the repository and enter it:
+
+   ```bash
+   git clone https://github.com/SJSU-CMPE-195/FA26-CMPE-195A_sr-project-Group-3-Ben-Reed.git catch
+   cd catch
+   ```
+
+2. Select Node.js 24 with your version manager. If you use `nvm`:
+
+   ```bash
+   nvm install
+   nvm use
+   ```
+
+   Without `nvm`, install Node.js 24 and check `node --version` before continuing.
+
+3. Install the locked dependencies:
+
+   ```bash
+   npm ci
+   ```
+
+   [`npm ci`](https://docs.npmjs.com/cli/v11/commands/npm-ci/) uses the committed
+   lockfile and does not update dependency versions. No `.env` file is needed.
+
+For a local executable bundle for the host OS:
+
+```bash
+npm run package
+```
+
+The bundle is written to `out/`. Per the
+[Electron Forge build commands](https://www.electronforge.io/cli#build-commands),
+packaging and making distributable artifacts are different steps. The separate
+`npm run make` command uses the configured host-platform maker and writes to
+`out/make/`; platform tools and release limitations are described in the
+[installation guide](docs/installation.md#package-versus-installer). A successful
+package build does not establish a signed, notarized, or tested installer.
+
+## Running the PoC
+
+From the repository root:
 
 ```bash
 npm start
 ```
 
-Opening Catch does not start the microphone. Review the disclosure and obtain
-permission before intentionally starting a recording.
+Use the Electron window for durable storage. Browser previews without
+`window.api` use in-memory recordings that disappear on reload.
 
-### Running Tests
+1. Review and accept **Before you record** on first launch. Confirm the recorder
+   remains idle; disclosure acceptance does not start capture.
+2. Enter a lecture title such as `Synthetic algorithms demo`. Use only invented
+   speech for this check, with permission from anyone who could be captured.
+3. Choose **Start recording**, confirm professor permission in the per-lecture
+   dialog, and grant OS microphone access if prompted. Read this invented script
+   clearly, leaving short pauses:
+
+   > Today we compared linear search and binary search. Linear search checks
+   > items one at a time. Binary search repeatedly halves a sorted list. Read
+   > chapter three. Submit the chapter three summary by November twentieth.
+
+4. Show the timer and microphone level. Allow the initial model downloads to
+   finish; live captions and task suggestions depend on device capability.
+   CPU-only task extraction waits until after Stop.
+5. Choose **Stop**. Check that the OS microphone indicator turns off, and wait
+   for the final transcript and task scan. Compare the result with the script;
+   models may miss words or suggest false tasks. Choose **Add** for a correct
+   suggestion and confirm it appears in the saved Tasks list. Dismiss incorrect
+   suggestions. Wait for processing and saving to finish before quitting.
+6. Quit Catch, run `npm start` again, and choose the recording in **History**.
+   Check that its transcript and accepted task remain. Suggestions that were
+   never added do not persist. Record the actual result and any discrepancy.
+7. Optionally start another synthetic recording and choose **Cancel**. Check
+   that it adds no History entry and releases the microphone.
+
+Transcript/task editing and task completion controls for saved recordings are
+not implemented yet. Notebook editing is a separate workflow. This walkthrough
+is a verification procedure, not a claim that a new run has passed.
+
+## Testing
+
+Run the existing automated checks from the repository root:
 
 ```bash
 npm test
@@ -130,82 +216,101 @@ npm run lint
 npm run package
 ```
 
-`npm run package` creates an unpacked app for the host OS; it does not prove an
-installer is signed, notarized, or verified on all supported platforms.
+Vitest covers synthetic audio/segmentation, worker and model routing, task and
+deadline logic, React workspace behavior, IPC validation, and local storage.
+Device/model boundaries are mocked; storage tests use temporary local data.
+These tests do not request a microphone or download/run the real models.
+Passing them does not measure model accuracy or prove 75-minute behavior.
 
----
+Use the [walkthrough above](#running-the-poc) for consent, real transcription,
+task acceptance, microphone release, and restart checks. Record the OS,
+hardware, model/backend, clip duration, cache/network conditions, and actual
+outcomes with synthetic content. The [verification log](docs/verification.md)
+records previous checks with their dates and limitations; the
+[installation guide](docs/installation.md#fresh-clone-validation-procedure)
+describes clean setup and platform verification. Repeat install/check commands
+from a clean checkout before tagging the final submission.
 
-## API Reference
+GitHub Actions runs `npm ci`, tests, typecheck, and packaging on Ubuntu in the
+[`check` job](.github/workflows/ci.yml). Lint is a separate local check. Follow
+[AGENTS.md](AGENTS.md) and the [contributor workflow](docs/contributing.md): one
+owner and reviewer per issue, a focused PR with verification evidence, and effort
+balanced by difficulty rather than ticket count. Use `Part of #15` for README
+work while other documentation/demo acceptance criteria remain open.
 
-Catch has no HTTP API. `src/preload.ts` exposes a narrow typed `window.api`, and
-Electron main validates the sender and every payload before accessing local
-data.
+## Demo
 
-| Area                | Methods                                                                  |
-| ------------------- | ------------------------------------------------------------------------ |
-| Recordings          | `listRecordings`, `getRecording`, `updateRecording`, `deleteRecording`   |
-| Audio               | `beginAudio`, `appendAudio`, `finalizeAudio`, `cancelAudio`, `readAudio` |
-| Preferences/storage | `getPreferences`, `setPreferences`, `getStorageInfo`, `revealStorage`    |
-| OS / diagnostics    | `requestMicrophoneAccess`, `logDiagnostic`                               |
+The existing walkthrough GIF and screenshots were captured **November 4, 2026**
+with an isolated `Demo student` profile. The active recording frame used
+Chromium's fake media device. They show the UI at that time, contain no real
+lecture or student content, and do not demonstrate the full speech-to-task flow.
 
-Contracts and channel names live in `src/shared/`. See
-[local storage and IPC](docs/storage.md) for validation and persistence details.
+![Catch UI walkthrough, captured November 4, 2026](docs/demo/current-workspace.gif)
 
----
+- [Recording consent](docs/screenshots/recording-consent.jpg)
+- [Recording workspace](docs/screenshots/recording-workspace.jpg)
+- [Notebook dashboard](docs/screenshots/notebook-dashboard.jpg)
+- [Editable notebook session](docs/screenshots/session-editor.jpg)
+- [Manual to-do list](docs/screenshots/todo-list.jpg)
 
-## Project Structure
+Previously recorded technical evidence:
 
-```text
-src/
-  main.ts, main/       Electron lifecycle, security, IPC, and local storage
-  preload.ts           Narrow renderer bridge
-  renderer.tsx         React entry point
-  app.tsx              Navigation, notebook, and manual to-dos
-  workspace/           Consent, recording, transcript, and history UI
-  audio/               Capture, decoding, and segmentation
-  transcription/       Local Whisper worker, client, and live captions
-  shared/              Typed contracts, API channels, and mocks
-  components/ui/       shadcn/Base UI components
-docs/                  Setup, architecture, privacy, demo, and evidence
-forge.config.mts       Electron packaging and security fuses
-vite.*.config.mts      Main, preload, and renderer builds
-```
+- [Local Whisper, offline cache, WebGPU/WASM, and model-switch checks](docs/transcription.md#real-model-check).
+- [Task-model accuracy and integrated synthetic Linux check](docs/task-suggestions.md#accuracy).
+  A 36.5-second synthetic clip produced all three intended tasks on WebGPU,
+  along with false suggestions; the CPU-only pass found two of the three.
+  These are prior measurements on the documented hardware, not classroom
+  accuracy claims.
+- [Dated install/build and UI verification](docs/verification.md).
 
----
+**Submission video:** a video link has not yet been added. Capture the current
+[PoC walkthrough](#running-the-poc), link the video here, and submit that same
+link on Canvas with the repository link. The [earlier demo guide](docs/demo.md)
+records the older walkthrough and remaining full-pilot demo requirements.
 
-## Contributing
+## Technical Stack
 
-Read [AGENTS.md](AGENTS.md) and the
-[contributor guide](docs/contributing.md). Keep each pull request focused on one
-issue or checklist section, use synthetic fixtures, and record the checks and
-limitations reviewers need.
+- Desktop: [Electron](https://www.electronjs.org/docs/latest/tutorial/tutorial-preload)
+  44, with a sandboxed renderer and a typed preload bridge.
+- UI: [React](https://react.dev/learn) 19, TypeScript 6, Tailwind CSS 4,
+  shadcn/Base UI, and lucide-react.
+- Build: Electron Forge 8 and [Vite](https://vite.dev/guide/) 8.
+- Speech and task inference:
+  [Transformers.js](https://huggingface.co/docs/transformers.js) 4.3.1,
+  ONNX Runtime, Whisper Base/Tiny English, and Qwen3-0.6B-ONNX in local workers.
+- Storage: SQLite through `sql.js`, local audio files, and separate notebook
+  `localStorage`; zod validates shared IPC payloads.
+- Quality: Vitest, Testing Library, happy-dom, oxlint, oxfmt, and GitHub Actions.
 
-### Branch Naming
+Exact dependencies are in [package.json](package.json) and
+[package-lock.json](package-lock.json). Catch has no telemetry or analytics and
+does not send lecture content to a server. See the [privacy policy](docs/privacy-policy.md)
+for storage, retention, deletion limitations, and framework download behavior.
 
-- `feature/` — new features
-- `fix/` — bug fixes
-- `docs/` — documentation updates
-- `refactor/` — code refactoring
+License: the team has not yet recorded an approved license decision. The current
+[LICENSE](LICENSE) file is empty and does not grant a project license.
 
-### Commit Messages
+## What's Next (195B)
 
-Use an imperative summary and reference the issue, for example:
-`Add chunked audio persistence (#3)`.
+Before advancing to Semester 2 features, the remaining **Semester 1 pilot gates**
+still need implementation and evidence:
 
----
+- Saved transcript/task/deadline editing and safe rebuilding
+  ([#12](https://github.com/SJSU-CMPE-195/FA26-CMPE-195A_sr-project-Group-3-Ben-Reed/issues/12)).
+- Reopened audio playback and permanent recording deletion
+  ([#11](https://github.com/SJSU-CMPE-195/FA26-CMPE-195A_sr-project-Group-3-Ben-Reed/issues/11)),
+  interrupted-session recovery
+  ([#10](https://github.com/SJSU-CMPE-195/FA26-CMPE-195A_sr-project-Group-3-Ben-Reed/issues/10)),
+  and the privacy/data-safety audit
+  ([#16](https://github.com/SJSU-CMPE-195/FA26-CMPE-195A_sr-project-Group-3-Ben-Reed/issues/16)).
+- Bounded long-lecture transcription
+  ([#5](https://github.com/SJSU-CMPE-195/FA26-CMPE-195A_sr-project-Group-3-Ben-Reed/issues/5)),
+  the real 75-minute workflow
+  ([#13](https://github.com/SJSU-CMPE-195/FA26-CMPE-195A_sr-project-Group-3-Ben-Reed/issues/13)),
+  and installable macOS, Windows, and Linux verification
+  ([#14](https://github.com/SJSU-CMPE-195/FA26-CMPE-195A_sr-project-Group-3-Ben-Reed/issues/14)).
 
-## Acknowledgments
-
-Thanks to SJSU CMPE 195A/B, advisor Ben Reed, and the open-source projects used
-to build Catch.
-
----
-
-## License
-
-The team has not yet recorded an approved license decision. The current
-`LICENSE` file is empty and does not grant a project license.
-
----
-
-_CMPE 195A/B — Senior Design Project | San José State University_
+Semester 2 plans include opt-in Google Calendar/Tasks export, local search, and
+bookmarks. Any Google export must require explicit approval of selected task
+metadata and preserve the local core workflow. Natural-speech evaluation,
+classroom feedback, and reliability fixes will guide further work.
