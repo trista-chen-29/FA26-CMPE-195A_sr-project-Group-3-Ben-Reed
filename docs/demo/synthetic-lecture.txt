@@ -1,0 +1,8 @@
+Today we are studying search algorithms. [[slnc 1500]]
+Linear search checks each item one at a time. Binary search repeatedly halves a sorted list. [[slnc 1500]]
+Your assignment is to submit the search comparison report by November twentieth. [[slnc 2500]]
+The report should compare linear search and binary search. [[slnc 2000]]
+Read chapter three before our next meeting. [[slnc 2500]]
+The quiz on recursion is on November twenty third. [[slnc 2500]]
+Use the course website to confirm your assignment deadlines. [[slnc 1500]]
+This is the end of our synthetic demonstration lecture. [[slnc 4000]]

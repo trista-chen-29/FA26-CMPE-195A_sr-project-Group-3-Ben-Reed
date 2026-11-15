@@ -44,6 +44,10 @@ into an editable, saved task list that students can verify before relying on.
 See the [demo guide](docs/demo.md) for a synthetic-content walkthrough and the
 remaining pilot-demo limitations.
 
+[Watch the two-minute desktop demo](docs/demo/main-workflow.mp4). It uses
+generated audio as a test input with real local models and storage, and labels
+the cut to the app after a full restart.
+
 ![Current Catch walkthrough](docs/demo/current-workspace.gif)
 
 **Live Demo:** Not deployed. Catch runs as a local desktop application.
@@ -52,17 +56,22 @@ remaining pilot-demo limitations.
 
 ## Screenshots
 
-| Feature           | Screenshot                                                       |
-| ----------------- | ---------------------------------------------------------------- |
-| Recording consent | ![Recording consent](docs/screenshots/recording-consent.jpg)     |
-| Active recording  | ![Recording workspace](docs/screenshots/recording-workspace.jpg) |
-| Notebook          | ![Notebook dashboard](docs/screenshots/notebook-dashboard.jpg)   |
-| Editable session  | ![Editable session](docs/screenshots/session-editor.jpg)         |
-| Manual to-do list | ![To-do list](docs/screenshots/todo-list.jpg)                    |
+| Feature                       | Screenshot                                                       |
+| ----------------------------- | ---------------------------------------------------------------- |
+| Recording consent             | ![Recording consent](docs/screenshots/recording-consent.jpg)     |
+| Lecture permission            | ![Lecture permission](docs/screenshots/recording-permission.jpg) |
+| Local model choices           | ![Model choices](docs/screenshots/model-settings.jpg)            |
+| Active recording              | ![Recording workspace](docs/screenshots/recording-workspace.jpg) |
+| Reopened transcript and tasks | ![Saved results](docs/screenshots/recording-result.jpg)          |
+| Notebook                      | ![Notebook dashboard](docs/screenshots/notebook-dashboard.jpg)   |
+| Editable session              | ![Editable session](docs/screenshots/session-editor.jpg)         |
+| Manual to-do list             | ![To-do list](docs/screenshots/todo-list.jpg)                    |
 
-Captured November 4, 2026, from `main` with an isolated `Demo student` profile
-and Chromium's fake media device. No real lecture or microphone content appears
-in these assets.
+Recaptured November 15, 2026, from fetched `main` at `8f1f480` with an isolated
+`Demo student` profile. A generated-speech test `MediaStream` supplied the audio;
+Whisper, task extraction, IPC, and SQLite storage ran for real. The notebook
+screens show separate manual notes and to-dos. No real lecture or microphone
+content appears in these assets. See the [capture method and limitations](docs/demo.md).
 
 ---
 
