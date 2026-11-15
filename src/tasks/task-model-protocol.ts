@@ -67,3 +67,20 @@ export async function loadWithFallback<Model>(
   }
   return { model: await create('wasm'), backend: 'wasm' };
 }
+
+// A GPU that started the session can still fail during a run (device lost,
+// out of memory beside Whisper). Move this worker to WASM for good and retry
+// the request once there. An error that isn't the GPU's fails on WASM too, and
+// later runs stay on the slower backend; that beats losing every task.
+export async function runWithFallback<Model, Output>(
+  current: { model: Model; backend: TaskBackend },
+  run: (model: Model) => Promise<Output>,
+  toWasm: () => Promise<{ model: Model }>,
+): Promise<Output> {
+  try {
+    return await run(current.model);
+  } catch (error) {
+    if (current.backend !== 'webgpu') throw error;
+    return run((await toWasm()).model);
+  }
+}
