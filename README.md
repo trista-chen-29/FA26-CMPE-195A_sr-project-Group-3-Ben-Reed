@@ -44,13 +44,10 @@ The current implementation includes:
 - Local audio files and SQLite recordings, transcripts, tasks, and preferences
   accessed through validated IPC.
 
-Prior short real-model measurements and their limitations are linked under
-[Demo](#demo). They do not establish the report's accuracy, latency, or
-long-lecture targets.
-Saved transcript/task editing, recording deletion controls, crash recovery,
-bounded long-lecture decoding, and verified 75-minute operation remain open.
-Three-platform installer verification is also incomplete; the report places
-installers in [195B](#whats-next-195b).
+Short real-model results are linked under [Demo](#demo). They show the current
+PoC, but they do not verify the report's accuracy, latency, or 75-minute
+targets. Remaining pilot work includes editing saved sessions, deletion,
+recovery, long-lecture handling, and cross-platform testing.
 
 **My notebook** contains separate notes and manual to-dos stored in renderer
 `localStorage`. Its sample content and editable notes are not tasks extracted
