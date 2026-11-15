@@ -16,7 +16,8 @@ export type TaskKind =
   | 'quiz'
   | 'exam'
   | 'project'
-  | 'attend';
+  | 'attend'
+  | 'meeting';
 
 export type ExpectedTask = {
   // Must match the extracted title. Narrow enough to tell similar tasks apart.
@@ -343,6 +344,58 @@ export const lectureFixtures: LectureFixture[] = [
       },
     ],
   },
+  {
+    id: 'office-hours-meeting',
+    split: 'dev',
+    traits: ['relative-date'],
+    segments: [
+      "If you still don't have a project topic, come meet with me in office hours on Thursday so we can narrow it down.",
+    ],
+    tasks: [
+      {
+        title: /meet|office hours/i,
+        kind: 'meeting',
+        spokenDue: /thursday/i,
+        dates: ['2026-10-08'],
+        from: [0],
+      },
+    ],
+  },
+  {
+    id: 'meet-project-group',
+    split: 'dev',
+    traits: ['no-date', 'buried-in-lecture'],
+    segments: [
+      'Recursion needs a base case or it never stops.',
+      "Also, meet with your project group at least once before the proposal is due and decide who's doing what. Okay, back to the call stack.",
+    ],
+    tasks: [
+      {
+        title: /meet|group/i,
+        kind: 'meeting',
+        spokenDue: null,
+        dates: [],
+        from: [1],
+      },
+    ],
+  },
+  {
+    id: 'advisor-appointment',
+    split: 'dev',
+    traits: ['absolute-date'],
+    segments: [
+      'Seniors, book an appointment with your advisor before November 2nd so your graduation check gets signed.',
+    ],
+    tasks: [
+      {
+        title: /appointment|advisor/i,
+        kind: 'meeting',
+        spokenDue: /november 2/i,
+        dates: ['2026-11-02'],
+        from: [0],
+      },
+    ],
+  },
 
   // ---- dev: nothing to extract ---------------------------------------------
   {
@@ -434,6 +487,24 @@ export const lectureFixtures: LectureFixture[] = [
       'A linear search visits each item, while binary search repeatedly halves a sorted list.',
       'That makes binary search much faster on large inputs, but you pay for keeping the data sorted.',
       'So which one you pick depends on how often the data changes.',
+    ],
+    tasks: [],
+  },
+  {
+    id: 'trap-met-with-dean',
+    split: 'dev',
+    traits: ['trap-past-event', 'trap-other-people'],
+    segments: [
+      'I met with the dean last week about the new lab space, and it should open next spring.',
+    ],
+    tasks: [],
+  },
+  {
+    id: 'trap-study-group-anecdote',
+    split: 'dev',
+    traits: ['trap-anecdote'],
+    segments: [
+      'When I was a student I met my study group at the library every Sunday, and honestly that is how I passed thermodynamics.',
     ],
     tasks: [],
   },
