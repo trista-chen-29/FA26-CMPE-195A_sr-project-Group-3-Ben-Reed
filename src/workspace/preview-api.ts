@@ -28,6 +28,7 @@ export function createPreviewApi(): CatchApi {
     audio: _audio,
     transcript: _transcript,
     tasks: _tasks,
+    suggestions: _suggestions,
     ...summary
   } = sampleLecture;
   // The sample lecture is a read-only fixture. Recordings made in the preview

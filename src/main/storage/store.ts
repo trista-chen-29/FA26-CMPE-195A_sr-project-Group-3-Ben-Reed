@@ -60,6 +60,17 @@ type TaskRow = {
   position: number;
 };
 
+type SuggestionRow = {
+  id: string;
+  title: string;
+  due: string | null;
+  deadline_date: string | null;
+  deadline_time: string | null;
+};
+
+// Version 2 added saved task suggestions (#8).
+const SCHEMA_VERSION = 2;
+
 type PersistDatabase = (data: Uint8Array, paths: StoragePaths) => Promise<void>;
 
 type CatchStoreOptions = {
@@ -208,6 +219,29 @@ export class CatchStore {
         completed: task.completed === 1,
         origin: task.origin,
       })),
+      suggestions: {
+        pending: this.rows<SuggestionRow>(
+          `SELECT id, title, due, deadline_date, deadline_time
+           FROM task_suggestions WHERE recording_id = ? ORDER BY position ASC`,
+          [id],
+        ).map((suggestion) => ({
+          id: suggestion.id,
+          title: suggestion.title,
+          due: suggestion.due,
+          deadline:
+            suggestion.deadline_date === null
+              ? null
+              : {
+                  date: suggestion.deadline_date,
+                  time: suggestion.deadline_time,
+                },
+        })),
+        answered: this.rows<{ title: string }>(
+          `SELECT title FROM answered_suggestions
+           WHERE recording_id = ? ORDER BY position ASC`,
+          [id],
+        ).map(({ title }) => title),
+      },
     };
   }
 
@@ -266,6 +300,40 @@ export class CatchStore {
               task.origin,
               position,
             ],
+          );
+        });
+      }
+      if (input.suggestions) {
+        this.database.run(
+          'DELETE FROM task_suggestions WHERE recording_id = ?',
+          [input.id],
+        );
+        this.database.run(
+          'DELETE FROM answered_suggestions WHERE recording_id = ?',
+          [input.id],
+        );
+        input.suggestions.pending.forEach((suggestion, position) => {
+          this.database.run(
+            `INSERT INTO task_suggestions
+             (id, recording_id, title, due, deadline_date, deadline_time,
+              position)
+             VALUES (?, ?, ?, ?, ?, ?, ?)`,
+            [
+              suggestion.id,
+              input.id,
+              suggestion.title,
+              suggestion.due,
+              suggestion.deadline?.date ?? null,
+              suggestion.deadline?.time ?? null,
+              position,
+            ],
+          );
+        });
+        input.suggestions.answered.forEach((title, position) => {
+          this.database.run(
+            `INSERT INTO answered_suggestions (recording_id, title, position)
+             VALUES (?, ?, ?)`,
+            [input.id, title, position],
           );
         });
       }
@@ -537,11 +605,27 @@ export class CatchStore {
          origin TEXT NOT NULL,
          position INTEGER NOT NULL
        );
+       CREATE TABLE IF NOT EXISTS task_suggestions (
+         id TEXT PRIMARY KEY,
+         recording_id TEXT NOT NULL REFERENCES recordings(id) ON DELETE CASCADE,
+         title TEXT NOT NULL,
+         due TEXT,
+         deadline_date TEXT,
+         deadline_time TEXT,
+         position INTEGER NOT NULL
+       );
+       CREATE TABLE IF NOT EXISTS answered_suggestions (
+         recording_id TEXT NOT NULL REFERENCES recordings(id) ON DELETE CASCADE,
+         title TEXT NOT NULL,
+         position INTEGER NOT NULL,
+         PRIMARY KEY (recording_id, position)
+       );
        CREATE TABLE IF NOT EXISTS settings (
          key TEXT PRIMARY KEY,
          value TEXT NOT NULL
        );
        CREATE INDEX IF NOT EXISTS tasks_recording_idx ON tasks(recording_id, position);
+       CREATE INDEX IF NOT EXISTS task_suggestions_recording_idx ON task_suggestions(recording_id, position);
        CREATE INDEX IF NOT EXISTS recordings_started_idx ON recordings(started_at DESC);`,
     );
     Object.entries(defaultPreferences).forEach(([key, value]) => {
@@ -553,13 +637,21 @@ export class CatchStore {
     const version = this.one<{ version: number }>(
       'SELECT version FROM schema_version LIMIT 1',
     );
-    if (!version) this.database.run('INSERT INTO schema_version VALUES (1)');
-    if (version && version.version > 1) {
+    if (version && version.version > SCHEMA_VERSION) {
       throw new StorageError(
         'STORAGE_FAILED',
         'Storage was created by a newer app version.',
       );
     }
+    // Version 1 needs only the tables created above; nothing is rewritten.
+    if (!version)
+      this.database.run('INSERT INTO schema_version VALUES (?)', [
+        SCHEMA_VERSION,
+      ]);
+    else if (version.version < SCHEMA_VERSION)
+      this.database.run('UPDATE schema_version SET version = ?', [
+        SCHEMA_VERSION,
+      ]);
   }
 
   /** Sends one database change through the single-file write line. */
@@ -584,6 +676,9 @@ export class CatchStore {
   private async runTransaction(operation: () => void): Promise<void> {
     const before = this.database.export();
     try {
+      // sql.js turns foreign keys off again on every export(), and with them
+      // the cascades that delete a recording's tasks and suggestions.
+      this.database.run('PRAGMA foreign_keys = ON');
       this.database.run('BEGIN IMMEDIATE');
       operation();
       this.database.run('COMMIT');

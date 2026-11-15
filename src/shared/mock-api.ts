@@ -34,7 +34,13 @@ export function createMockApi(): CatchApi {
       return ok(
         [...recordings.values()]
           .map(
-            ({ audio: _a, transcript: _t, tasks: _k, ...summary }) => summary,
+            ({
+              audio: _a,
+              transcript: _t,
+              tasks: _k,
+              suggestions: _s,
+              ...summary
+            }) => summary,
           )
           .sort((a, b) => b.startedAt - a.startedAt),
       );
@@ -121,6 +127,7 @@ export function createMockApi(): CatchApi {
         },
         transcript: '',
         tasks: [],
+        suggestions: { pending: [], answered: [] },
       };
       partials.delete(recordingId);
       audio.set(recordingId, bytes);

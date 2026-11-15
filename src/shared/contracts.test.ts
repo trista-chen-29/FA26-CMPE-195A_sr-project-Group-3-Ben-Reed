@@ -74,6 +74,27 @@ describe('contracts', () => {
     ).toBe(false);
   });
 
+  it('validates saved task suggestions (#8)', () => {
+    const suggestion = {
+      id: 'suggestion-0001',
+      title: 'Lab 3',
+      due: 'Friday',
+      deadline: { date: '2026-10-09', time: null },
+    };
+    const update = (suggestions: unknown) =>
+      valid(RecordingUpdate)({ id: 'rec-00001', baseRevision: 0, suggestions });
+    expect(update({ pending: [suggestion], answered: ['Quiz'] })).toBe(true);
+    expect(update({ pending: [], answered: [] })).toBe(true);
+    expect(
+      update({ pending: [{ ...suggestion, id: '../x' }], answered: [] }),
+    ).toBe(false);
+    expect(
+      update({ pending: [{ ...suggestion, due: ' ' }], answered: [] }),
+    ).toBe(false);
+    expect(update({ pending: [suggestion] })).toBe(false);
+    expect(update({ pending: [], answered: [], extra: true })).toBe(false);
+  });
+
   it('accepts only allowlisted transcription model preferences', () => {
     expect(
       valid(PreferencesPatch)({

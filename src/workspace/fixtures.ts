@@ -13,6 +13,7 @@ export const sampleLecture: Recording = {
   audio: { mimeType: 'audio/webm', byteLength: 0 },
   transcript:
     'An algorithm is a sequence of steps that solves a problem. Compare algorithms by how their time and space requirements grow with the input.\n\nA linear search visits each item. Binary search repeatedly halves a sorted list. Consider the trade-off between readability and performance.\n\nFor next class, read chapter 3 and work through the sorting examples. Submit your comparison of the two search algorithms by October 16.',
+  suggestions: { pending: [], answered: [] },
   tasks: [
     {
       id: 'sample-task-0001',

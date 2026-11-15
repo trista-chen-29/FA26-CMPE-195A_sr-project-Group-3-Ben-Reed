@@ -91,15 +91,36 @@ export type Deadline = z.infer<typeof Deadline>;
 
 const Title = z.string().trim().min(1).max(200);
 
+const TaskTitle = z.string().trim().min(1).max(500);
+
 // Tasks belong to one recording and are only read/written through it.
 export const Task = z.strictObject({
   id: Id,
-  title: z.string().trim().min(1).max(500),
+  title: TaskTitle,
   deadline: Deadline.nullable(),
   completed: z.boolean(),
   origin: z.enum(['manual', 'extracted']),
 });
 export type Task = z.infer<typeof Task>;
+
+// A task the model found that the student hasn't added yet (#8). Saved with
+// its recording so suggestions and dismissals survive a restart.
+export const TaskSuggestion = z.strictObject({
+  id: Id,
+  title: TaskTitle,
+  due: z.string().trim().min(1).max(200).nullable(), // as spoken
+  deadline: Deadline.nullable(),
+});
+export type TaskSuggestion = z.infer<typeof TaskSuggestion>;
+
+export const TaskSuggestions = z.strictObject({
+  // Not yet added or dismissed, in spoken order. Not capped: the UI shows at
+  // most 25 and refills from the rest.
+  pending: z.array(TaskSuggestion).max(500),
+  // Titles added or dismissed, so a later pass doesn't suggest them again.
+  answered: z.array(TaskTitle).max(500),
+});
+export type TaskSuggestions = z.infer<typeof TaskSuggestions>;
 
 // Audio still being captured is not a recording: Cancel or rejection leaves no
 // row (#3). A crash mid-capture leaves the partial file on disk; recovering it
@@ -130,6 +151,7 @@ export type Recording = RecordingSummary & {
   audio: { mimeType: string; byteLength: number };
   transcript: string;
   tasks: Task[];
+  suggestions: TaskSuggestions;
 };
 
 // Applied atomically. Rejected with CONFLICT unless baseRevision matches the
@@ -150,6 +172,8 @@ export const RecordingUpdate = z.strictObject({
       message: 'duplicate task id',
     })
     .optional(),
+  // Replaces the saved suggestions as a whole, like `tasks`.
+  suggestions: TaskSuggestions.optional(),
 });
 export type RecordingUpdate = z.infer<typeof RecordingUpdate>;
 

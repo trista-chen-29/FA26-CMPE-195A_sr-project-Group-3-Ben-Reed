@@ -63,6 +63,8 @@ import {
   dismissed,
   emptySession,
   recordingDay,
+  restoredSession,
+  savedForm,
   taskFrom,
   withFound,
   type SuggestionPhase,
@@ -88,7 +90,7 @@ type Capture = {
 };
 type RecordingPatch = Pick<
   RecordingUpdate,
-  'status' | 'transcript' | 'error' | 'tasks'
+  'status' | 'transcript' | 'error' | 'tasks' | 'suggestions'
 >;
 type Captions = {
   recordingId: string | null;
@@ -707,9 +709,24 @@ export function RecordingWorkspace({
     return blob;
   };
 
-  useEffect(() => {
-    suggestionsRef.current = suggestions;
-  }, [suggestions]);
+  // Updates the ref first so a save reading it right after sees the change.
+  const updateSession = (
+    id: string,
+    update: (session: SuggestionSession) => SuggestionSession,
+  ) => {
+    suggestionsRef.current = {
+      ...suggestionsRef.current,
+      [id]: update(suggestionsRef.current[id] ?? emptySession('idle')),
+    };
+    setSuggestions(suggestionsRef.current);
+  };
+
+  // Suggestions as saved with the recording, read when the save is sent so a
+  // retry after CONFLICT carries the newest ones.
+  const savedSuggestions = (id: string) => {
+    const session = suggestionsRef.current[id];
+    return session ? { suggestions: savedForm(session) } : {};
+  };
 
   // Saves with the revision the update is based on. A CONFLICT means the
   // recording changed meanwhile: reload it and apply once more. A patch that
@@ -826,17 +843,35 @@ export function RecordingWorkspace({
     // added before or during a save go in with it; anything added while it was
     // running goes in with the next, until none are left. A failed save leaves
     // them in `accepted`, still shown as not saved, and the next Add retries.
+    // Live suggestions, and any dismissed meanwhile, go in the same way, so
+    // the transcript and what was found in it are saved together.
+    let sent: SuggestionSession | undefined;
+    const withSuggestions = (rest: RecordingPatch): RecordingPatch => {
+      sent = suggestionsRef.current[recording.id];
+      return { ...rest, ...savedSuggestions(recording.id) };
+    };
+    const unsent = () => {
+      const session = suggestionsRef.current[recording.id];
+      return Boolean(
+        session &&
+        (session.found !== sent?.found || session.answered !== sent?.answered),
+      );
+    };
     const added = acceptedFor(recording.id);
     let { recording: saved, saved: ok } = await save(recording, (base) =>
-      added.length ? { ...patch, tasks: [...base.tasks, ...added] } : patch,
+      withSuggestions(
+        added.length ? { ...patch, tasks: [...base.tasks, ...added] } : patch,
+      ),
     );
     if (ok) clearAccepted(recording.id, added);
     let late = acceptedFor(recording.id);
-    while (ok && late.length) {
+    while (ok && (late.length || unsent())) {
       const batch = late;
-      ({ recording: saved, saved: ok } = await save(saved, (base) => ({
-        tasks: [...base.tasks, ...batch],
-      })));
+      ({ recording: saved, saved: ok } = await save(saved, (base) =>
+        withSuggestions(
+          batch.length ? { tasks: [...base.tasks, ...batch] } : {},
+        ),
+      ));
       if (ok) clearAccepted(recording.id, batch);
       late = acceptedFor(recording.id);
     }
@@ -862,29 +897,18 @@ export function RecordingWorkspace({
   };
 
   const setPhase = (id: string, phase: SuggestionPhase) =>
-    setSuggestions((previous) => ({
-      ...previous,
-      [id]: { ...(previous[id] ?? emptySession('idle')), phase },
-    }));
+    updateSession(id, (session) => ({ ...session, phase }));
 
   const acceptedFor = (id: string) =>
     suggestionsRef.current[id]?.accepted ?? [];
 
   const clearAccepted = (id: string, saved: Task[]) => {
     if (!saved.length) return;
-    const without = (session: SuggestionSession) => ({
+    updateSession(id, (session) => ({
       ...session,
       accepted: session.accepted.filter(
         (task) => !saved.some(({ id: savedId }) => savedId === task.id),
       ),
-    });
-    suggestionsRef.current = {
-      ...suggestionsRef.current,
-      [id]: without(suggestionsRef.current[id]),
-    };
-    setSuggestions((previous) => ({
-      ...previous,
-      [id]: without(previous[id]),
     }));
   };
 
@@ -924,21 +948,32 @@ export function RecordingWorkspace({
     }
     release();
     if (!mounted.current) return;
-    setSuggestions((previous) => {
-      const session = previous[recording.id] ?? emptySession('idle');
+    updateSession(recording.id, (session) => {
       // Saved tasks go in with their deadlines rather than as answered
       // titles, so the same title due on another day is still suggested.
       const next = found
         ? withFound(session, found, day, undefined, recording.tasks)
         : session;
       return {
-        ...previous,
-        [recording.id]: {
-          ...next,
-          phase: found || next.items.length ? 'idle' : 'unavailable',
-        },
+        ...next,
+        phase: found || next.items.length ? 'idle' : 'unavailable',
       };
     });
+    const session = suggestionsRef.current[recording.id];
+    if (
+      !found ||
+      !session ||
+      JSON.stringify(savedForm(session)) ===
+        JSON.stringify(recording.suggestions)
+    )
+      return;
+    // Its own save, after the transcript's, so a long lecture isn't held in
+    // "processing" while the model runs. Quitting before it keeps the live
+    // suggestions saved with the transcript.
+    const { recording: saved, saved: ok } = await save(recording, () =>
+      savedSuggestions(recording.id),
+    );
+    if (ok && mounted.current) replaceRecording(saved);
   };
 
   const addSuggestion = (id: string) =>
@@ -962,38 +997,42 @@ export function RecordingWorkspace({
       // Keyed on the pass, not on `selected.status`: the status a render sees
       // can lag the pass, and a failed recording has no pass left to save it.
       if (finalizing.current.has(selected.id)) {
-        const held = { ...next, accepted: [...next.accepted, taskFrom(item)] };
-        suggestionsRef.current = {
-          ...suggestionsRef.current,
-          [selected.id]: held,
-        };
-        setSuggestions((previous) => ({ ...previous, [selected.id]: held }));
+        updateSession(selected.id, () => ({
+          ...next,
+          accepted: [...next.accepted, taskFrom(item)],
+        }));
         return;
       }
-      // Tasks a failed save left pending go in with this one.
+      // Tasks a failed save left pending go in with this one. The task and
+      // its suggestion leaving the list are saved together.
       const pending = acceptedFor(selected.id);
       const { recording: saved, saved: ok } = await save(selected, (base) => ({
         tasks: [...base.tasks, ...pending, taskFrom(item)],
+        suggestions: savedForm(
+          dismissed(suggestionsRef.current[selected.id] ?? session, id),
+        ),
       }));
       // On failure the suggestion stays so the student can add it again.
       if (!ok) return;
       clearAccepted(selected.id, pending);
-      setSuggestions((previous) => ({
-        ...previous,
-        [selected.id]: dismissed(previous[selected.id], id),
-      }));
+      updateSession(selected.id, (current) => dismissed(current, id));
       if (mounted.current) replaceRecording(saved);
     });
 
-  const dismissSuggestion = (id: string) => {
+  const dismissSuggestion = async (id: string) => {
     if (mode === 'recording' || !selected) {
       updateLiveSuggestions((previous) => previous && dismissed(previous, id));
       return;
     }
-    setSuggestions((previous) => ({
-      ...previous,
-      [selected.id]: dismissed(previous[selected.id], id),
-    }));
+    updateSession(selected.id, (session) => dismissed(session, id));
+    // The transcript pass saves it with the transcript instead, so this save
+    // can't race that one and show the recording as processing again.
+    if (finalizing.current.has(selected.id)) return;
+    // A failed save keeps the dismissal in memory; the next save carries it.
+    const { recording: saved, saved: ok } = await save(selected, () =>
+      savedSuggestions(selected.id),
+    );
+    if (ok && mounted.current) replaceRecording(saved);
   };
 
   const retryTranscription = () =>
@@ -1018,7 +1057,16 @@ export function RecordingWorkspace({
     perform(async () => {
       if (!client || mode !== 'idle') return;
       const result = unwrap(await client.getRecording(id));
-      if (mounted.current) setSelected(result);
+      if (!mounted.current) return;
+      // Suggestions saved by an earlier session come back once; after that the
+      // in-memory session is newer than what was loaded.
+      const saved = result.suggestions;
+      if (
+        !suggestionsRef.current[id] &&
+        (saved.pending.length || saved.answered.length)
+      )
+        updateSession(id, () => restoredSession(saved));
+      setSelected(result);
     });
 
   const startNewLecture = () => {
@@ -1387,7 +1435,7 @@ export function RecordingWorkspace({
               overflow={shownSuggestions.overflow}
               disabled={busy}
               onAdd={(id) => void addSuggestion(id)}
-              onDismiss={dismissSuggestion}
+              onDismiss={(id) => void dismissSuggestion(id)}
             />
           )}
           {selected?.tasks.length ? (
