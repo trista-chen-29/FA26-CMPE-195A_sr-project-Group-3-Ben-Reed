@@ -45,14 +45,44 @@ The current implementation includes:
   accessed through validated IPC.
 
 Prior short real-model measurements and their limitations are linked under
-[Demo](#demo). They do not establish classroom accuracy or the full pilot gate.
+[Demo](#demo). They do not establish the report's accuracy, latency, or
+long-lecture targets.
 Saved transcript/task editing, recording deletion controls, crash recovery,
-bounded long-lecture decoding, and verified 75-minute operation remain open
-Semester 1 work. Three-platform installer verification is also incomplete.
+bounded long-lecture decoding, and verified 75-minute operation remain open.
+Three-platform installer verification is also incomplete; the report places
+installers in [195B](#whats-next-195b).
 
 **My notebook** contains separate notes and manual to-dos stored in renderer
 `localStorage`. Its sample content and editable notes are not tasks extracted
 from recordings.
+
+### 195A goals and current status
+
+The semester goals follow
+[Report 1, section 3.4 (October 16, 2026)](https://docs.google.com/document/d/1vZO1-opLvB7Vu0ujaCwc2NzloWcOAGLLoqUZnzK4rNg/edit).
+Features already implemented contribute toward these goals; numeric targets
+remain unverified until supported by representative measurements.
+
+1. **Transcription:** achieve 95% accuracy with results within one second,
+   under the report's "at least 4GB" condition. Local Whisper transcription and
+   live captions are implemented; the full accuracy, latency, and hardware
+   target has not been verified.
+2. **Action items:** generate action items with 90% accuracy across a
+   75-minute lecture. Local task suggestions, deadlines, and saving accepted
+   tasks are implemented; the 90% target and full 75-minute workflow remain
+   unverified.
+3. **Recording permission and notice:** request permission and announce when
+   recording begins. First-run disclosure, per-lecture professor-permission
+   confirmation, a visible recording indicator, and a live status region for
+   screen readers are implemented.
+4. **Lecture timestamps:** let students flag and revisit lecture timestamps.
+   Transcription returns timed segments, but user-created timestamp flags and
+   controls to revisit those moments are not implemented.
+
+The report does not define the accuracy metrics, latency measurement boundary,
+or meaning of its 4GB condition. These need agreed definitions and hardware
+checks before claiming the targets are met; 4GB is not a verified minimum
+system requirement.
 
 ## System Architecture
 
@@ -292,25 +322,30 @@ License: the team has not yet recorded an approved license decision. The current
 
 ## What's Next (195B)
 
-Before advancing to Semester 2 features, the remaining **Semester 1 pilot gates**
-still need implementation and evidence:
+Following Report 1, section 3.4, Semester 2 has five goals:
 
-- Saved transcript/task/deadline editing and safe rebuilding
-  ([#12](https://github.com/SJSU-CMPE-195/FA26-CMPE-195A_sr-project-Group-3-Ben-Reed/issues/12)).
-- Reopened audio playback and permanent recording deletion
-  ([#11](https://github.com/SJSU-CMPE-195/FA26-CMPE-195A_sr-project-Group-3-Ben-Reed/issues/11)),
-  interrupted-session recovery
-  ([#10](https://github.com/SJSU-CMPE-195/FA26-CMPE-195A_sr-project-Group-3-Ben-Reed/issues/10)),
-  and the privacy/data-safety audit
-  ([#16](https://github.com/SJSU-CMPE-195/FA26-CMPE-195A_sr-project-Group-3-Ben-Reed/issues/16)).
-- Bounded long-lecture transcription
-  ([#5](https://github.com/SJSU-CMPE-195/FA26-CMPE-195A_sr-project-Group-3-Ben-Reed/issues/5)),
-  the real 75-minute workflow
-  ([#13](https://github.com/SJSU-CMPE-195/FA26-CMPE-195A_sr-project-Group-3-Ben-Reed/issues/13)),
-  and installable macOS, Windows, and Linux verification
-  ([#14](https://github.com/SJSU-CMPE-195/FA26-CMPE-195A_sr-project-Group-3-Ben-Reed/issues/14)).
+1. **Dated task export:** create dated tasks in Google Tasks or Google Calendar
+   from detected action items. Export is not implemented. It must be opt-in,
+   send only explicitly approved task metadata, and preserve the local core
+   workflow.
+2. **Topic search:** provide at least 80% relevant results within five seconds.
+   Local transcript search and its relevance/latency evaluation are not
+   implemented.
+3. **Cross-platform installers:** provide installers for Windows, macOS, and
+   Linux. Electron Forge packaging and maker configuration already exist;
+   complete installer and core-workflow verification across all three systems
+   remains open in
+   [#14](https://github.com/SJSU-CMPE-195/FA26-CMPE-195A_sr-project-Group-3-Ben-Reed/issues/14).
+   Existing packaging work is progress toward this 195B deliverable.
+4. **MCP access:** provide an MCP server for external AI access to transcripts.
+   This is not implemented. Its access and consent design must preserve
+   on-device transcript handling and student control.
+5. **Custom dictionaries:** support technical terms and names with at least
+   80% accuracy. Custom dictionaries and evaluation against that target are
+   not implemented.
 
-Semester 2 plans include opt-in Google Calendar/Tasks export, local search, and
-bookmarks. Any Google export must require explicit approval of selected task
-metadata and preserve the local core workflow. Natural-speech evaluation,
-classroom feedback, and reliability fixes will guide further work.
+The semester placement above follows the report. Features completed earlier
+still count toward their corresponding goals. Natural-speech evaluation,
+classroom feedback, and reliability fixes will guide further work; current
+measurements and limitations remain documented under [Testing](#testing) and
+[Demo](#demo).
