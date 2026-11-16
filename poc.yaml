@@ -1,5 +1,5 @@
 project_name: Catch
-type: ai_ml
+type: software
 runtime: node
 poc_claim: >-
   Catch saves a lecture transcript and accepted tasks locally and reopens them
