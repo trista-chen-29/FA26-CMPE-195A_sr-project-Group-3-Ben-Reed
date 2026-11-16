@@ -40,7 +40,7 @@ in SQLite with the recording, and audio stays in local files.
 3. Done: recording permission, a visible indicator, and live status for screen readers.
 4. Not done: flag and revisit lecture timestamps.
 
-## Status and known limitations
+### Status and known limitations
 
 Short runs tested transcription and task saving. Accuracy, latency, and lecture
 length targets still need testing. Measurement methods and the "at least 4GB"
