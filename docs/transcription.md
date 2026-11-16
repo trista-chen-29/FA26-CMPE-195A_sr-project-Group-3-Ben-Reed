@@ -258,8 +258,10 @@ recorder card) and change nothing about the recording itself.
 
 Cancellation removes that capture's queued requests. A running inference
 retains its worker slot until it replies, but its cancelled result is ignored;
-the next capture cannot overlap it. See [live audio verification](live-audio.md)
-for queue policy, fixture coverage, and the current OS checks.
+the next capture cannot overlap it. There is no automatic live retry; the saved
+recording's final pass and explicit Retry provide recovery. Repeated `finish()`
+calls share completion. See [live audio verification](live-audio.md) for test
+coverage, runtime evidence, and limitations.
 
 Quiet frames (for finding cuts) are below max(0.002, min(2.5 × the
 15th-percentile frame RMS, 0.35 × the median)), so pauses are found in noisy
