@@ -1,4 +1,5 @@
 import type { ForgeConfig } from '@electron-forge/shared-types';
+import electronChecksums from 'electron/checksums.json' with { type: 'json' };
 import { MakerSquirrel } from '@electron-forge/maker-squirrel';
 import { MakerZIP } from '@electron-forge/maker-zip';
 import { MakerDeb } from '@electron-forge/maker-deb';
@@ -10,6 +11,8 @@ import { FuseV1Options, FuseVersion } from '@electron/fuses';
 const config: ForgeConfig = {
   packagerConfig: {
     asar: true,
+    // Use the installed release's checksums so cached builds work offline.
+    download: { checksums: electronChecksums },
     // macOS refuses microphone access (and may crash the app) without it.
     extendInfo: {
       NSMicrophoneUsageDescription:
