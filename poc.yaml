@@ -1,0 +1,41 @@
+project_name: Catch
+type: ai_ml
+runtime: node
+poc_claim: >-
+  Catch saves a lecture transcript and accepted tasks locally and reopens them
+  after an app restart.
+
+# Use Node.js 24, matching .nvmrc and the Ubuntu CI job.
+commands:
+  # Electron's install script downloads and caches its binary during setup.
+  setup: 'npm ci'
+  build: 'npm run typecheck && npm run package'
+  test: 'npm test'
+  simulate: ''
+  # Batch persistence check; the GUI walkthrough is in docs/demo.md.
+  # Test fixtures supply the transcript/tasks; this does not run the AI models.
+  run: 'npm test -- src/main/storage/store.test.ts'
+  run_mode: batch
+  smoke_check: ''
+
+hardware:
+  required: false
+  components: []
+
+# Models are used by the desktop demo, not by the automated checks above.
+# The demo uses Whisper Base English and Qwen locally; see docs/demo.md.
+external_services: []
+env_vars: []
+
+demo:
+  # TODO: Add the team's hosted submission video URL.
+  video: ''
+  evidence:
+    - docs/demo/main-workflow.mp4
+    - docs/demo/current-workspace.gif
+    - docs/screenshots/recording-permission.jpg
+    - docs/screenshots/recording-workspace.jpg
+    - docs/screenshots/task-pending.jpg
+    - docs/screenshots/recording-result.jpg
+    - docs/demo.md
+    - docs/verification.md
