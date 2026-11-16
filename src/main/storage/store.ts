@@ -83,19 +83,26 @@ async function writeDatabaseFile(
   try {
     await writeFile(temporary, data);
     await rename(temporary, paths.database);
-  } catch {
+  } catch (error) {
     await rm(temporary, { force: true });
-    throw new StorageError('STORAGE_FAILED', 'Changes could not be saved.');
+    throw new StorageError('STORAGE_FAILED', 'Changes could not be saved.', {
+      cause: error,
+    });
   }
 }
 
-/** A storage error that is safe to show without exposing private information. */
+/**
+ * A storage error that is safe to show without exposing private information.
+ * `cause` keeps the operating system's error for the diagnostic log, which
+ * records only its code (#10).
+ */
 export class StorageError extends Error {
   constructor(
     readonly code: AppError['code'],
     message: string,
+    options?: ErrorOptions,
   ) {
-    super(message);
+    super(message, options);
   }
 }
 
@@ -133,6 +140,7 @@ export class CatchStore {
         throw new StorageError(
           'STORAGE_FAILED',
           'Storage could not be opened.',
+          { cause: error },
         );
       }
     }
@@ -277,6 +285,7 @@ export class CatchStore {
         throw new StorageError(
           'STORAGE_FAILED',
           'Recording audio could not be removed.',
+          { cause: error },
         );
       }
     }
@@ -380,7 +389,13 @@ export class CatchStore {
         }
       }
       if (error instanceof StorageError) throw error;
-      throw new StorageError('STORAGE_FAILED', 'Recording could not be saved.');
+      throw new StorageError(
+        'STORAGE_FAILED',
+        'Recording could not be saved.',
+        {
+          cause: error,
+        },
+      );
     }
     this.partials.delete(input.recordingId);
     this.onRecordingChange?.(this.partials.size > 0);
@@ -428,8 +443,8 @@ export class CatchStore {
       } finally {
         await audio.close();
       }
-    } catch {
-      throw new StorageError('NOT_FOUND', 'Audio not found.');
+    } catch (error) {
+      throw new StorageError('NOT_FOUND', 'Audio not found.', { cause: error });
     }
   }
 
@@ -578,7 +593,9 @@ export class CatchStore {
       const SQL = await inlineInitSqlJs();
       this.database = new SQL.Database(before);
       if (error instanceof StorageError) throw error;
-      throw new StorageError('STORAGE_FAILED', 'Changes could not be saved.');
+      throw new StorageError('STORAGE_FAILED', 'Changes could not be saved.', {
+        cause: error,
+      });
     }
   }
 
