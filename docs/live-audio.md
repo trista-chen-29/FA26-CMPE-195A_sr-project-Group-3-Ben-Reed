@@ -2,7 +2,7 @@
 
 This completes the missing cancellation, PCM timing, and tail-flush behavior
 around the live caption pipeline merged in #97. It is rebased on `main` at
-`8f1f480` and uses the existing `AudioSegment`/`TranscriptSegment` fields without
+`e90c71e` and uses the existing `AudioSegment`/`TranscriptSegment` fields without
 changing shared contracts, IPC, storage, dependencies, or Electron settings.
 
 ## Behavior
@@ -178,6 +178,34 @@ use. The live input window is bounded; committed audio can still accumulate
 when inference is slower than capture. This is not evidence of bounded memory
 for a whole lecture. Saved-lecture bounded decoding remains #5; the P0 pilot
 and cross-platform gates remain #3/#13/#14/#16.
+
+## Main refresh verification (November 15, 2026)
+
+Rebased onto `main` at `e90c71e`, including the README/demo refresh and offline
+packaging support from #120, #121, and #125. There were no conflicts.
+`git range-diff` confirmed both existing feature commits retained identical
+patches. No audio, transcription, dependency, shared-contract, or security
+changes were needed for compatibility with the new base.
+
+With Node 24.13.0 and npm 11.6.2, all 33 test files / 423 tests and typecheck
+passed. Oxlint, changed-file formatting, and `git diff --check` passed, and
+`npm run package` completed for macOS arm64 without a download failure.
+
+`npm start` launched with an isolated temporary profile and the existing Vite
+`__dirname` warning quoted above (now at `vite.renderer.config.mts:44:41`).
+A native synthetic 48 kHz media stream replaced only `getUserMedia`; the actual
+capture, resampler, worklet, recorder, and decoder ran with Electron's sandbox
+enabled. The check received 19,712 samples in 13 blocks at 16 kHz, including
+a 512-sample tail, with contiguous sequence/timing ranges. Stop took 4 ms,
+produced 9,113 encoded bytes, and the saved blob decoded to 19,200 samples.
+Stop and Cancel ended tracks and closed contexts without later PCM. With
+captions off, the tap still ran at 16 kHz and measured 840 ms of synthetic
+speech before releasing its resources.
+
+This refresh did not repeat the November 5 real-Whisper accuracy check or a
+full UI walkthrough. Its synthetic waveform verifies capture and cleanup,
+not speech recognition quality. The physical-microphone, long-session, and
+cross-platform limitations above still apply; this remains part of #6.
 
 ## API references checked
 
