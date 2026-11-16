@@ -33,10 +33,7 @@ capture activity. Catch has optional live captions, model download progress,
 and WebGPU and WASM backends. Add or dismiss tasks and deadlines; accepted tasks go
 in SQLite with the recording, and audio stays in local files.
 
-### 195A goals and current status
-
-Our goals come from
-[Report 1, section 3.4 (October 16, 2026)](https://docs.google.com/document/d/1vZO1-opLvB7Vu0ujaCwc2NzloWcOAGLLoqUZnzK4rNg/edit).
+### Development goals
 
 1. Partly done: local transcription; goal of 95% accuracy within one second.
 2. Partly done: task suggestions; goal of 90% accuracy across a 75-minute lecture.
@@ -46,8 +43,8 @@ Our goals come from
 ## Status and known limitations
 
 Short runs tested transcription and task saving. Accuracy, latency, and lecture
-length targets still need testing. The report leaves accuracy measures, timing,
-and "at least 4GB" undefined; minimum hardware needs are unknown.
+length targets still need testing. Measurement methods and the "at least 4GB"
+hardware target need clarification; minimum hardware needs are unknown.
 
 Still to do: edit saved transcripts and tasks, complete tasks, delete recordings,
 recover from crashes, and process long lectures without decoding everything at
@@ -187,12 +184,11 @@ npm run package
 Vitest tests audio, segmentation, model routing, dates, the workspace, IPC, and
 storage with mocked devices and models. It uses temporary data. Log manual
 results with the machine, OS, model, backend, clip length, cache, and network
-conditions in [verification](docs/verification.md). Repeat setup and checks from a clean
-checkout before tagging.
+conditions in [verification](docs/verification.md).
 
 Ubuntu [CI](.github/workflows/ci.yml) installs, tests, typechecks, and packages.
-Lint runs locally. The [contributor workflow](docs/contributing.md) calls for
-focused PRs, one owner and reviewer, and work balanced by effort. Use `Part of #15`.
+Lint runs locally. See the [contributor workflow](docs/contributing.md) for
+review and testing expectations.
 
 ## Demo
 
@@ -222,9 +218,7 @@ See the [Whisper checks](docs/transcription.md#real-model-check) and
 produced all three intended tasks on WebGPU, plus false suggestions. The
 CPU-only pass found two of the three.
 
-TODO: Upload the video and submit its accessible link on Canvas with the
-repository link. The [demo guide](docs/demo.md) has reproduction steps and
-capture limitations.
+The [demo guide](docs/demo.md) has reproduction steps and capture limitations.
 
 ## Technical Stack
 
@@ -249,7 +243,7 @@ Development and packaged apps have separate caches.
 Exact dependencies are in [package.json](package.json) and
 [package-lock.json](package-lock.json).
 
-TODO: Record the team's approved license. [LICENSE](LICENSE) is currently empty.
+A project license has not been selected. [LICENSE](LICENSE) is currently empty.
 
 ## What's Next (195B)
 

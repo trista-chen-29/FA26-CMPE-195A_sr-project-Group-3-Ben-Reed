@@ -28,8 +28,7 @@ external_services: []
 env_vars: []
 
 demo:
-  # TODO: Add the team's hosted submission video URL.
-  video: ''
+  video: 'https://drive.google.com/file/d/1hQeQsOrqzJe-V0wB-0RCpUdCkxEtb67K/view?usp=sharing'
   evidence:
     - docs/demo/main-workflow.mp4
     - docs/demo/current-workspace.gif
