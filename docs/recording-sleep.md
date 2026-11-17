@@ -80,14 +80,43 @@ npm run package
   suspend; its notice was lost and final processing remained unfinished.
   That run establishes stop/save and duration evidence, not a complete wake
   UI/transcription pass. Interrupted processing recovery remains #10.
-- The packaged app launched, but macOS denied its microphone request before
+- The first packaged app launched, but macOS denied its microphone request before
   the generated input could start. Packaged physical verification is pending
   microphone permission and is not counted as a pass.
   Catch was absent from the system microphone permission list. The bundle
-  included the microphone usage description, but `codesign --verify --deep
---strict` failed with `invalid Info.plist (plist or signature have been
-modified)`. Repairing and verifying packaging belongs to #14; whether that
-  resolves the permission failure still needs a fresh packaged check.
+  included the microphone usage description, but strict code-signature
+  verification failed with `invalid Info.plist (plist or signature have been modified)`.
+  The follow-up packaged check below uses #14's signing fix.
+
+### Packaged macOS lid-close follow-up
+
+Local integration `b21247b` combines #112 commit `0ea45a4` with #14 signing
+commit `73d2484` (PR #129), on the same macOS arm64 machine. This is evidence
+for that combination, not the unsigned #112 branch by itself. Strict bundle
+signature verification, 424 tests and typecheck passed. The isolated packaged
+app received microphone permission without resetting or bypassing OS settings.
+
+- With generated input verified immediately before Start and live captions
+  off, a user-performed lid close delivered suspend/resume events 21,349 ms
+  apart through the real main/preload bridge. Input audio and inference workers
+  were substituted; capture, worklet, encoding, IPC and storage were real.
+- After wake there had been exactly one Start. The generated track was ended,
+  capture was inactive, one recording had status ready, and no error appeared.
+  The renderer had not reloaded. The interruption notice remained visible and
+  focus was on New lecture. Sending Enter activated it and enabled Start for a
+  new lecture, without another capture.
+- Saved `durationMs` was 22,472; decoding the saved audio through the existing
+  read API returned 22,440 ms. Playback advanced to 0.369 seconds. The saved
+  length excludes the 21,349 ms sleep interval. These sample/codec durations
+  differ by 32 ms; time before the first captured sample is not counted.
+- This establishes the packaged macOS wake/save/notice/playback flow with
+  mocked inference. Physical microphone release, live captions on, real-model
+  quality and long-duration bounded-memory checks are still outstanding.
+- After stopping the idle test process and launching a fresh one, History
+  reopened the same single ready recording with `durationMs` 22,472 and a saved
+  mocked transcript; capture stayed inactive. The reopened History selection
+  did not provide an audio player. Same-session playback above passed, but
+  reopened playback remains limited by the existing history/player flow (#11).
 
 The test harness initially lost its temporary generated-input substitution
 after a development reload and started the normal microphone path. It was
@@ -108,7 +137,8 @@ can trigger Vite's full-page reload.
    and capture state. Test screen-off idle standby separately: if audio
    continues normally, it must continue recording. API documentation alone
    does not establish these device-specific behaviors.
-3. On macOS with microphone permission, and on Linux suspend, record generated
+3. Repeat the macOS follow-up with live captions on; Linux suspend remains
+   unverified. For each check, record generated
    audio, sleep, wake and verify an inactive track, the interruption notice,
    keyboard focus and no spontaneous restart. Exercise live captions both on
    and off. Inspect playable audio and recorded duration, complete processing,
