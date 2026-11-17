@@ -21,6 +21,7 @@ export type MicrophoneErrorCode =
   | 'no-device'
   | 'device-busy'
   | 'device-lost'
+  | 'interrupted'
   | 'unsupported'
   | 'failed';
 
@@ -32,6 +33,8 @@ const messages: Record<MicrophoneErrorCode, string> = {
     'The microphone could not be started. Close other apps that may be using it and try again.',
   'device-lost':
     'The microphone was disconnected. The audio captured before that point was kept.',
+  interrupted:
+    'Sleep interrupted microphone setup. Start a new recording when ready.',
   unsupported: 'Audio recording is not supported on this device.',
   failed: 'The microphone could not be started. Please try again.',
 };
@@ -62,6 +65,9 @@ export type MicrophoneCapture = {
 };
 
 export type StartMicrophoneOptions = {
+  signal?: AbortSignal;
+  // Sample-derived duration, including silence, independent of system clocks.
+  onDuration?: (durationMs: number) => void;
   // Input level from 0 (silence, -60 dBFS or below) to 1 (full scale).
   onLevel?: (level: number) => void;
   // The input device went away; MediaRecorder stops on its own.
@@ -147,11 +153,14 @@ function startError(error: unknown): MicrophoneError {
 }
 
 export const startMicrophone: StartMicrophone = async ({
+  signal,
+  onDuration,
   onLevel,
   onDeviceLost,
   onPcm,
   onChunk,
 } = {}) => {
+  if (signal?.aborted) throw new MicrophoneError('interrupted');
   if (
     !navigator.mediaDevices?.getUserMedia ||
     typeof MediaRecorder === 'undefined'
@@ -165,12 +174,22 @@ export const startMicrophone: StartMicrophone = async ({
   let tap: AudioWorkletNode | undefined;
   let source: MediaStreamAudioSourceNode | undefined;
   let analyser: AnalyserNode | undefined;
+  let stopFrame = Infinity;
+  let recorder: MediaRecorder | undefined;
   let levelTimer: ReturnType<typeof setInterval> | undefined;
   let finishPcm: (() => void) | undefined;
   let released = false;
-  // Stop drains the worklet tail; Cancel discards it immediately.
-  let listening = true;
-  let stopFrame = Infinity;
+  let cancelled = false;
+  let stopping = false;
+  let tracksStopped = false;
+  const chunks: Blob[] = [];
+  // Stop drains the worklet's pre-stop tail. Cancel discards it immediately.
+  let listening = false;
+  const stopTracks = () => {
+    if (tracksStopped) return;
+    tracksStopped = true;
+    for (const track of stream?.getTracks() ?? []) track.stop();
+  };
   const release = () => {
     if (released) return;
     released = true;
@@ -182,8 +201,19 @@ export const startMicrophone: StartMicrophone = async ({
     tap?.disconnect();
     source?.disconnect();
     analyser?.disconnect();
-    for (const track of stream?.getTracks() ?? []) track.stop();
+    stopTracks();
     void context?.close().catch(() => {});
+    signal?.removeEventListener('abort', cancel);
+  };
+  const cancel = () => {
+    if (cancelled) return;
+    cancelled = true;
+    chunks.length = 0;
+    if (recorder && recorder.state !== 'inactive') recorder.stop();
+    release();
+  };
+  const checkAborted = () => {
+    if (signal?.aborted) throw new MicrophoneError('interrupted');
   };
   const flushPcm = () => {
     if (!tap || released) return Promise.resolve();
@@ -214,7 +244,9 @@ export const startMicrophone: StartMicrophone = async ({
       },
       video: false,
     });
-    const recorder = new MediaRecorder(stream, {
+    checkAborted();
+    signal?.addEventListener('abort', cancel, { once: true });
+    recorder = new MediaRecorder(stream, {
       mimeType,
       audioBitsPerSecond,
     });
@@ -229,6 +261,7 @@ export const startMicrophone: StartMicrophone = async ({
     await context.audioWorklet.addModule(pcmTapUrl).catch(() => {
       throw new MicrophoneError('failed');
     });
+    checkAborted();
     // No outputs: the tap only reads audio and never reaches the speakers.
     tap = new AudioWorkletNode(context, 'pcm-tap', {
       numberOfInputs: 1,
@@ -237,6 +270,7 @@ export const startMicrophone: StartMicrophone = async ({
     });
     const noise = new NoiseFloor(speechOptions);
     let speechMs = 0;
+    let capturedSamples = 0;
     tap.port.onmessage = ({ data }: MessageEvent<PcmMessage>) => {
       if (data.type === 'flushed') {
         finishPcm?.();
@@ -249,6 +283,8 @@ export const startMicrophone: StartMicrophone = async ({
         Math.max(0, stopFrame - data.startFrame),
       );
       if (!samples.length) return;
+      capturedSamples += samples.length;
+      onDuration?.(Math.round((capturedSamples / WHISPER_SAMPLE_RATE) * 1000));
       noise.add(samples);
       const threshold = speechThreshold(noise.value, speechOptions);
       for (const rms of frameRms(samples, speechOptions))
@@ -269,8 +305,6 @@ export const startMicrophone: StartMicrophone = async ({
         onLevel(levelFromSamples(samples));
       }, levelIntervalMs);
 
-    const chunks: Blob[] = [];
-    let cancelled = false;
     recorder.addEventListener('dataavailable', (event) => {
       if (cancelled || event.data.size === 0) return;
       if (onChunk) onChunk(event.data);
@@ -279,19 +313,18 @@ export const startMicrophone: StartMicrophone = async ({
     // Resolves once the recorder has flushed its last chunk, whether it was
     // stopped by us or by the track ending.
     const stopped = new Promise<void>((resolve) =>
-      recorder.addEventListener('stop', () => resolve(), { once: true }),
+      recorder!.addEventListener('stop', () => resolve(), { once: true }),
     );
     for (const track of stream.getAudioTracks())
       track.addEventListener(
         'ended',
         () => {
-          if (!cancelled) onDeviceLost?.();
+          if (!cancelled && !stopping) onDeviceLost?.();
         },
         { once: true },
       );
 
-    const startedAt = performance.now();
-    let endedAt: number | undefined;
+    listening = true;
     recorder.start(chunkIntervalMs);
 
     let clip: Promise<MicrophoneClip> | undefined;
@@ -300,26 +333,25 @@ export const startMicrophone: StartMicrophone = async ({
       stop() {
         clip ??= (async () => {
           stopFrame = Math.round(context!.currentTime * WHISPER_SAMPLE_RATE);
-          endedAt = performance.now();
-          if (recorder.state !== 'inactive') recorder.stop();
+          stopping = true;
+          if (recorder!.state !== 'inactive') recorder!.stop();
+          // Release hardware before awaiting encoder/storage callbacks, which
+          // may not run until after the system wakes.
+          stopTracks();
           await Promise.all([stopped, flushPcm()]);
           release();
           return {
             blob: new Blob(chunks, { type: mimeType }),
             mimeType,
-            durationMs: Math.round(endedAt - startedAt),
+            durationMs: Math.round(
+              (capturedSamples / WHISPER_SAMPLE_RATE) * 1000,
+            ),
             speechMs,
           };
         })();
         return clip;
       },
-      cancel() {
-        if (cancelled) return;
-        cancelled = true;
-        chunks.length = 0;
-        if (recorder.state !== 'inactive') recorder.stop();
-        release();
-      },
+      cancel,
     };
   } catch (error) {
     release();

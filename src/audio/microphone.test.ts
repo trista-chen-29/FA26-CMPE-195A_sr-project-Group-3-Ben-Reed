@@ -360,6 +360,7 @@ it('clips delayed PCM at the Stop audio-clock boundary, even without an acknowle
   expect(onPcm.mock.calls[1][0]).toHaveLength(640);
   expect(onPcm.mock.calls[1][1]).toEqual({ seq: 1, startMs: 100, endMs: 140 });
   expect(clip.speechMs).toBe(40);
+  expect(clip.durationMs).toBe(140);
   releasedEverything();
 });
 
@@ -422,4 +423,88 @@ it('stops streaming chunks after cancel', async () => {
   capture.cancel();
   FakeRecorder.last.emit('late');
   expect(onChunk).toHaveBeenCalledTimes(0);
+});
+
+it('releases hardware before waiting for the encoder to finish', async () => {
+  const capture = await startMicrophone();
+  FakeRecorder.last.stop.mockImplementation(() => {
+    FakeRecorder.last.state = 'inactive';
+  });
+  const stopped = capture.stop();
+  expect(track.stop).toHaveBeenCalledOnce();
+  FakeRecorder.last.emit('last audio');
+  FakeRecorder.last.dispatchEvent(new Event('stop'));
+  expect(await (await stopped).blob.text()).toBe('last audio');
+});
+
+it('measures duration from audio samples including silence and the flushed tail', async () => {
+  const onDuration = vi.fn();
+  const capture = await startMicrophone({ onDuration });
+  const tap = FakeWorkletNode.last!;
+  tap.emit(new Float32Array(16_000));
+  expect(onDuration).toHaveBeenLastCalledWith(1000);
+  vi.spyOn(Date, 'now').mockReturnValue(10_000_000);
+  vi.spyOn(performance, 'now').mockReturnValue(10_000_000);
+  expect(onDuration).toHaveBeenCalledOnce();
+  FakeAudioContext.last.currentTime = 1.025;
+  tap.port.postMessage.mockImplementation(() => {
+    tap.emit(new Float32Array(400));
+    tap.port.onmessage?.({ data: { type: 'flushed' } } as MessageEvent);
+  });
+  expect((await capture.stop()).durationMs).toBe(1025);
+  expect(onDuration).toHaveBeenLastCalledWith(1025);
+  vi.restoreAllMocks();
+});
+
+it('does not wait indefinitely for a frozen audio thread at suspend', async () => {
+  vi.useFakeTimers();
+  const capture = await startMicrophone();
+  FakeWorkletNode.last!.emit(new Float32Array(16_000));
+  FakeWorkletNode.last!.port.postMessage.mockImplementation(() => {});
+  const stopped = capture.stop();
+  expect(track.stop).toHaveBeenCalledOnce();
+  await vi.advanceTimersByTimeAsync(1000);
+  expect((await stopped).durationMs).toBe(1000);
+  expect(FakeAudioContext.last.close).toHaveBeenCalledOnce();
+});
+
+it('releases a stream whose permission resolves after setup was interrupted', async () => {
+  const controller = new AbortController();
+  let grant!: (stream: unknown) => void;
+  getUserMedia.mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        grant = resolve;
+      }),
+  );
+  const starting = startMicrophone({ signal: controller.signal });
+  controller.abort();
+  grant({ getTracks: () => [track], getAudioTracks: () => [track] });
+  await expect(starting).rejects.toMatchObject({ code: 'interrupted' });
+  expect(track.stop).toHaveBeenCalledOnce();
+});
+
+it('aborts setup during worklet loading and never starts the recorder', async () => {
+  const controller = new AbortController();
+  let loaded!: () => void;
+  vi.stubGlobal(
+    'AudioContext',
+    class extends FakeAudioContext {
+      audioWorklet = {
+        addModule: vi.fn(
+          () =>
+            new Promise<void>((resolve) => {
+              loaded = resolve;
+            }),
+        ),
+      };
+    },
+  );
+  const starting = startMicrophone({ signal: controller.signal });
+  await vi.waitFor(() => expect(loaded).toBeTypeOf('function'));
+  controller.abort();
+  releasedEverything();
+  loaded();
+  await expect(starting).rejects.toMatchObject({ code: 'interrupted' });
+  expect(FakeRecorder.last.start).not.toHaveBeenCalled();
 });

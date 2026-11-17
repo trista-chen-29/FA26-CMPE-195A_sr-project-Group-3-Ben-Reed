@@ -131,6 +131,10 @@ export function RecordingWorkspace({
   // Mirrors `capture` for callbacks that outlive a render: device loss and
   // unmount must reach the live microphone, not a stale closure.
   const captureRef = useRef<Capture | null>(null);
+  const startingCapture = useRef<AbortController | null>(null);
+  const powerEpoch = useRef(0);
+  const powerInterrupted = useRef<() => void>(() => {});
+  const [sleepInterrupted, setSleepInterrupted] = useState(false);
   const [level, setLevel] = useState(0);
   // Playable clips read back from storage for this session's recordings,
   // keyed by recording id; revoked on unmount.
@@ -311,14 +315,14 @@ export function RecordingWorkspace({
     );
   }, [busy, loaded, mode, onModelSwitchAvailabilityChange, transcribing]);
 
-  useEffect(() => {
-    if (!capture) return;
-    const timer = window.setInterval(
-      () => setElapsed(Date.now() - capture.startedAt),
-      250,
-    );
-    return () => window.clearInterval(timer);
-  }, [capture]);
+  useEffect(
+    () =>
+      client?.onPowerStateChange(() => {
+        powerEpoch.current++;
+        powerInterrupted.current();
+      }),
+    [client],
+  );
 
   // Closing, quitting or reloading would end the recording unsaved. Blocking
   // the unload makes Electron cancel it silently, so the workspace asks.
@@ -336,6 +340,7 @@ export function RecordingWorkspace({
   useEffect(
     () => () => {
       const wasRecording = Boolean(captureRef.current);
+      startingCapture.current?.abort();
       captureRef.current?.microphone.cancel();
       void captureRef.current?.upload.cancel();
       captureRef.current = null;
@@ -393,9 +398,15 @@ export function RecordingWorkspace({
   const start = (permitted = false) =>
     perform(async () => {
       if (!client || !loaded || mode !== 'idle' || selected) return;
+      const epoch = powerEpoch.current;
+      const checkPower = () => {
+        if (powerEpoch.current !== epoch)
+          throw new MicrophoneError('interrupted');
+      };
       // Recheck the source of truth at the start boundary, not just the button.
       const preferences = unwrap(await client.getPreferences());
       if (!mounted.current) return;
+      checkPower();
       setConsent(preferences.consentAccepted);
       if (!preferences.consentAccepted) {
         setConsentOpen(true);
@@ -406,13 +417,18 @@ export function RecordingWorkspace({
         setPermissionOpen(true);
         return;
       }
+      setSleepInterrupted(false);
+      setElapsed(0);
       const whisper = await activateWhisperModel(
         preferences.transcriptionModel,
       );
+      checkPower();
+      if (!mounted.current) return;
       activeWhisper.current = whisper;
       // macOS shows its own prompt here; other platforms resolve true.
       const granted = unwrap(await client.requestMicrophoneAccess());
       if (!mounted.current) return;
+      checkPower();
       if (!granted) throw new MicrophoneError('permission-denied');
       const startedAt = Date.now();
       const captioner = live ? startCaptions(whisper, startedAt) : null;
@@ -421,8 +437,12 @@ export function RecordingWorkspace({
       let upload: AudioUpload | undefined;
       const early: Blob[] = [];
       let microphone: MicrophoneCapture;
+      const controller = new AbortController();
+      startingCapture.current = controller;
       try {
         microphone = await startMicrophone({
+          signal: controller.signal,
+          onDuration: setElapsed,
           onLevel: setLevel,
           onDeviceLost: () => deviceLost.current(),
           onPcm: captioner
@@ -437,6 +457,8 @@ export function RecordingWorkspace({
         stopLiveTasks();
         updateLiveSuggestions(null);
         throw caught;
+      } finally {
+        startingCapture.current = null;
       }
       upload = new AudioUpload(
         client,
@@ -448,7 +470,7 @@ export function RecordingWorkspace({
         (failure) => uploadFailed.current(failure),
       );
       for (const chunk of early) upload.append(chunk);
-      if (!mounted.current) {
+      if (!mounted.current || epoch !== powerEpoch.current) {
         microphone.cancel();
         captioner?.cancel();
         stopLiveTasks();
@@ -459,7 +481,6 @@ export function RecordingWorkspace({
       const next = { startedAt, microphone, upload };
       captureRef.current = next;
       setCapture(next);
-      setElapsed(0);
       setSelected(null);
     });
 
@@ -525,6 +546,16 @@ export function RecordingWorkspace({
     });
   deviceLost.current = () =>
     void stop(new MicrophoneError('device-lost').message);
+  powerInterrupted.current = () => {
+    if (!captureRef.current && !startingCapture.current) return;
+    setSleepInterrupted(true);
+    setCloseOpen(false);
+    startingCapture.current?.abort();
+    // stop() releases tracks synchronously, before encoder/storage awaits.
+    // The action lock and microphone's shared Stop promise deduplicate wake
+    // notifications arriving while the interrupted recording is finalizing.
+    if (captureRef.current) void stop();
+  };
   // Storage rejected a chunk: stop capturing audio that cannot be saved.
   uploadFailed.current = (failure) => {
     if (!captureRef.current) return;
@@ -1143,6 +1174,12 @@ export function RecordingWorkspace({
         <Alert variant="destructive" className="my-3">
           {error}
         </Alert>
+      )}
+      {sleepInterrupted && (
+        <p role="status" className="my-3 text-sm text-muted-foreground">
+          Sleep interrupted recording. Capture will not restart automatically.
+          Review any saved audio, then start a new lecture when ready.
+        </p>
       )}
       <section
         className="sticky top-3 z-10 mb-6 rounded-xl border border-sage/30 bg-secondary/70 p-4 shadow-sm backdrop-blur-sm lg:p-5"

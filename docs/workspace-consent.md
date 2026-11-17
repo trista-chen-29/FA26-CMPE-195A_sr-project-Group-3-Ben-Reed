@@ -88,6 +88,11 @@ Stop, Cancel, unmount and failed starts stop every track and close the
 an error. Permission, missing-device and busy-device failures map to
 actionable messages.
 
+System suspend/resume interrupts capture and requires a fresh Start. The timer
+and saved duration now count captured samples; the interruption notice,
+verification evidence and OS limitations are in
+[Recording and system sleep](recording-sleep.md).
+
 Main installs permission handlers (`src/main/permissions.ts`) that allow only
 audio `media` requests from the app's own origin and deny everything else.
 Electron grants all requests when no handler is set. `forge.config.mts` sets
