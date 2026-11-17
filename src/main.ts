@@ -1,6 +1,7 @@
 import {
   app,
   BrowserWindow,
+  dialog,
   Menu,
   net,
   powerSaveBlocker,
@@ -15,6 +16,11 @@ import {
   appSchemePrivileges,
   createAppHandler,
 } from './main/app-protocol';
+import {
+  createDiagnosticLog,
+  errorDetails,
+  watchProcesses,
+} from './main/diagnostics';
 import { installPermissionHandlers } from './main/permissions';
 
 import { registerIpc } from './main/ipc';
@@ -24,6 +30,7 @@ import {
 } from './main/lifecycle';
 import { menuTemplate } from './main/menu';
 import { isTrustedRendererUrl } from './main/security';
+import { storagePaths } from './main/storage/paths';
 import { CatchStore } from './main/storage/store';
 
 // Handle creating/removing shortcuts on Windows when installing/uninstalling.
@@ -81,7 +88,20 @@ const createWindow = () => {
 // initialization and is ready to create browser windows.
 // Some APIs can only be used after this event occurs.
 if (!started && isPrimaryInstance) {
-  app.whenReady().then(async () => {
+  // Only the primary instance writes, so two processes never rotate the file.
+  const log = createDiagnosticLog(
+    storagePaths(app.getPath('userData')).diagnostics,
+  );
+  watchProcesses(app, log);
+  // Electron prints these to stdout only, which a packaged app does not have.
+  process.on('unhandledRejection', (reason) =>
+    log({ event: 'main.unhandled-rejection', details: errorDetails(reason) }),
+  );
+  process.on('uncaughtExceptionMonitor', (error) =>
+    log({ event: 'main.uncaught-exception', details: errorDetails(error) }),
+  );
+
+  const startup = app.whenReady().then(async () => {
     // An idle laptop would otherwise sleep partway through a 75-minute
     // lecture. 'prevent-app-suspension' still lets the screen turn off.
     // ponytail: a recording abandoned by a crashed window keeps the computer
@@ -102,7 +122,7 @@ if (!started && isPrimaryInstance) {
           net.fetch(fileUrl),
         ),
       );
-    registerIpc(store, rendererEntryUrl);
+    registerIpc(store, rendererEntryUrl, log);
     installPermissionHandlers(
       session.defaultSession,
       MAIN_WINDOW_VITE_DEV_SERVER_URL,
@@ -128,6 +148,17 @@ if (!started && isPrimaryInstance) {
         createWindow();
       }
     });
+  });
+  startup.catch((error: unknown) => {
+    log({ event: 'app.startup-failed', details: errorDetails(error) });
+    // Without this the process keeps running with no window and holds the
+    // single-instance lock, so Catch cannot be opened again until it is
+    // killed (for example, a database from a newer Catch).
+    dialog.showErrorBox(
+      'Catch could not start',
+      'Something went wrong while Catch was starting. Your saved lectures were not deleted. Try opening Catch again.',
+    );
+    app.exit(1);
   });
 }
 

@@ -47,6 +47,33 @@ intentional Electron sandbox configuration; native filesystem and SQLite access
 remain solely in main. The packaged renderer loads from `app://catch/index.html`
 (see `docs/transcription.md`), and IPC only trusts that exact page.
 
+## Diagnostic log
+
+`catch-diagnostics.log` holds one JSON line per event:
+`{"t":"<UTC time>","event":"ipc.failed","details":{...}}`. Main appends each
+line synchronously, so lines stay in order and are on disk before a quit. When
+the next line would take the file past 512 KB, it is renamed to
+`catch-diagnostics.log.1`, replacing the older copy, so the log never uses
+more than about 1 MB. A failed write is ignored rather than interrupting
+recording or saving. Only the primary instance writes it.
+
+Every event, from main or from the renderer's `logDiagnostic`, must fit the
+`DiagnosticEvent` shape in `src/shared/contracts.ts`: names and string values
+are short tokens without spaces or path separators. A detail value that does
+not fit is written as `null`; it is never rewritten to fit. Errors are
+recorded as their name, Catch's error code, and the operating system's code
+and system call (for example `EPERM` and `rename`), never as their message or
+path.
+
+| Event                                                 | Recorded when                                                                                                               |
+| ----------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
+| `app.startup-failed`                                  | Launch failed, for example a database from a newer Catch. Catch shows an error and quits instead of running with no window. |
+| `ipc.failed`                                          | A renderer request failed. Includes the channel, such as `audio.append`.                                                    |
+| `renderer.gone`, `child-process.gone`                 | The page or a helper process (GPU, utility) exited, with its reason and exit code.                                          |
+| `renderer.unresponsive`, `renderer.responsive`        | The page stopped or resumed responding.                                                                                     |
+| `preload.failed`, `page.load-failed`                  | The preload script or the page failed to load.                                                                              |
+| `main.unhandled-rejection`, `main.uncaught-exception` | An error escaped main's handlers.                                                                                           |
+
 ## Verification evidence and limits
 
 Automated tests use only synthetic audio bytes, titles, and transcripts in

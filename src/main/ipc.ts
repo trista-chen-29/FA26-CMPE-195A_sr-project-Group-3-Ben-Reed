@@ -23,6 +23,7 @@ import {
   parse,
   type Result,
 } from '../shared/contracts';
+import { errorDetails, type DiagnosticLog } from './diagnostics';
 import { CatchStore, StorageError } from './storage/store';
 import { isTrustedRendererUrl } from './security';
 
@@ -40,7 +41,16 @@ function isTrustedSender(
   );
 }
 
-function errorResult(error: unknown): Result<never> {
+function errorResult(
+  error: unknown,
+  channel: string,
+  log: DiagnosticLog,
+): Result<never> {
+  log({
+    event: 'ipc.failed',
+    // Channels are "area:action"; log tokens allow only letters, digits, _ . -
+    details: { channel: channel.replace(':', '.'), ...errorDetails(error) },
+  });
   if (error instanceof StorageError) return fail(error.code, error.message);
   return fail('INTERNAL', 'The request could not be completed.');
 }
@@ -58,11 +68,7 @@ function protectedHandler<TInput, TOutput>(
       return fail('INVALID_INPUT', 'Untrusted request.');
     const valid = parse(schema as never, input);
     if (!valid.ok) return valid;
-    try {
-      return ok(await handler(valid.value as TInput));
-    } catch (error) {
-      return errorResult(error);
-    }
+    return ok(await handler(valid.value as TInput));
   };
 }
 
@@ -73,20 +79,35 @@ function protectedRead<TOutput>(
   return async (event: IpcMainInvokeEvent): Promise<Result<TOutput>> => {
     if (!isTrustedSender(event, rendererEntryUrl))
       return fail('INVALID_INPUT', 'Untrusted request.');
-    try {
-      return ok(await handler());
-    } catch (error) {
-      return errorResult(error);
-    }
+    return ok(await handler());
   };
 }
 
-export function registerIpc(store: CatchStore, rendererEntryUrl: string): void {
-  ipcMain.handle(
+export function registerIpc(
+  store: CatchStore,
+  rendererEntryUrl: string,
+  log: DiagnosticLog,
+): void {
+  // A thrown error is logged with its channel and becomes a safe failure, so
+  // no handler rejects across IPC.
+  const handle = (
+    channel: string,
+    listener: (
+      event: IpcMainInvokeEvent,
+      input?: unknown,
+    ) => Promise<Result<unknown>>,
+  ) =>
+    ipcMain.handle(channel, (event, input: unknown) =>
+      listener(event, input).catch((error: unknown) =>
+        errorResult(error, channel, log),
+      ),
+    );
+
+  handle(
     channels.listRecordings,
     protectedRead(() => store.listRecordings(), rendererEntryUrl),
   );
-  ipcMain.handle(
+  handle(
     channels.getRecording,
     protectedHandler(
       Id,
@@ -99,7 +120,7 @@ export function registerIpc(store: CatchStore, rendererEntryUrl: string): void {
       rendererEntryUrl,
     ),
   );
-  ipcMain.handle(
+  handle(
     channels.updateRecording,
     protectedHandler(
       RecordingUpdate,
@@ -108,7 +129,7 @@ export function registerIpc(store: CatchStore, rendererEntryUrl: string): void {
       rendererEntryUrl,
     ),
   );
-  ipcMain.handle(
+  handle(
     channels.deleteRecording,
     protectedHandler(
       Id,
@@ -117,7 +138,7 @@ export function registerIpc(store: CatchStore, rendererEntryUrl: string): void {
     ),
   );
 
-  ipcMain.handle(
+  handle(
     channels.beginAudio,
     protectedHandler(
       AudioBegin,
@@ -126,7 +147,7 @@ export function registerIpc(store: CatchStore, rendererEntryUrl: string): void {
       rendererEntryUrl,
     ),
   );
-  ipcMain.handle(
+  handle(
     channels.appendAudio,
     protectedHandler(
       AudioAppend,
@@ -135,7 +156,7 @@ export function registerIpc(store: CatchStore, rendererEntryUrl: string): void {
       rendererEntryUrl,
     ),
   );
-  ipcMain.handle(
+  handle(
     channels.finalizeAudio,
     protectedHandler(
       AudioFinalize,
@@ -144,7 +165,7 @@ export function registerIpc(store: CatchStore, rendererEntryUrl: string): void {
       rendererEntryUrl,
     ),
   );
-  ipcMain.handle(
+  handle(
     channels.cancelAudio,
     protectedHandler(
       AudioCancel,
@@ -156,7 +177,7 @@ export function registerIpc(store: CatchStore, rendererEntryUrl: string): void {
       rendererEntryUrl,
     ),
   );
-  ipcMain.handle(
+  handle(
     channels.readAudio,
     protectedHandler(
       AudioRead,
@@ -165,11 +186,11 @@ export function registerIpc(store: CatchStore, rendererEntryUrl: string): void {
     ),
   );
 
-  ipcMain.handle(
+  handle(
     channels.getPreferences,
     protectedRead(() => store.getPreferences(), rendererEntryUrl),
   );
-  ipcMain.handle(
+  handle(
     channels.setPreferences,
     protectedHandler(
       PreferencesPatch,
@@ -178,11 +199,11 @@ export function registerIpc(store: CatchStore, rendererEntryUrl: string): void {
       rendererEntryUrl,
     ),
   );
-  ipcMain.handle(
+  handle(
     channels.getStorageInfo,
     protectedRead(async () => store.storageInfo(), rendererEntryUrl),
   );
-  ipcMain.handle(
+  handle(
     channels.revealStorage,
     protectedHandler(
       StorageTarget,
@@ -194,7 +215,7 @@ export function registerIpc(store: CatchStore, rendererEntryUrl: string): void {
       rendererEntryUrl,
     ),
   );
-  ipcMain.handle(
+  handle(
     channels.requestMicrophoneAccess,
     protectedRead(async () => {
       if (process.platform !== 'darwin') return true;
@@ -207,8 +228,7 @@ export function registerIpc(store: CatchStore, rendererEntryUrl: string): void {
 
   ipcMain.on(channels.logDiagnostic, (event, input: unknown) => {
     if (!isTrustedSender(event as IpcMainInvokeEvent, rendererEntryUrl)) return;
-    // #10 owns durable, sanitized diagnostic storage. Validate its eventual
-    // renderer event boundary now rather than accepting arbitrary data later.
-    parse(DiagnosticEvent, input);
+    const valid = parse(DiagnosticEvent, input);
+    if (valid.ok) log(valid.value);
   });
 }
