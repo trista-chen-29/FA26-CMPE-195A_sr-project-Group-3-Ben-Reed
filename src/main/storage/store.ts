@@ -144,7 +144,13 @@ export class CatchStore {
       options.onRecordingChange,
     );
     store.migrate();
-    await store.persist();
+    // Saving an unchanged database on every launch would let a read-only file
+    // or a full disk stop Catch from opening. total_changes() counts every row
+    // migrate() inserts; getRowsModified() counts only the last statement's.
+    const migrated = store.one<{ changes: number }>(
+      'SELECT total_changes() AS changes',
+    );
+    if (migrated?.changes) await store.persist();
     return store;
   }
 
