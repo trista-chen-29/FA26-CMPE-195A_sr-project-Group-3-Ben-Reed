@@ -1,9 +1,11 @@
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import inlineInitSqlJs from 'sql.js/dist/sql-wasm-inline.js';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import { defaultPreferences } from '../../shared/contracts';
+import type { StoragePaths } from './paths';
 import { CatchStore, StorageError } from './store';
 
 const directories: string[] = [];
@@ -166,13 +168,9 @@ describe('CatchStore', () => {
     const store = await storeInTemporaryDirectory();
     const created = await recording(store);
     const root = store.paths.root;
-    let writes = 0;
+    // Opening an unchanged database never writes, so only the edit fails.
     const failingStore = await CatchStore.open(root, {
-      persistDatabase: async (data, paths) => {
-        if (writes++ === 0) {
-          await writeFile(paths.database, data);
-          return;
-        }
+      persistDatabase: async () => {
         throw new Error('Synthetic disk failure');
       },
     });
@@ -310,5 +308,47 @@ describe('CatchStore', () => {
     await store.cancelAudio(first.recordingId);
     await store.cancelAudio(second.recordingId);
     expect(changes).toEqual([true, false, true, true, true, false]);
+  });
+
+  it('opens an unchanged database without saving it again', async () => {
+    const store = await storeInTemporaryDirectory();
+    const created = await recording(store);
+    let writes = 0;
+
+    const reopened = await CatchStore.open(store.paths.root, {
+      persistDatabase: async () => {
+        writes += 1;
+      },
+    });
+
+    expect(writes).toBe(0);
+    expect(await reopened.listRecordings()).toEqual([
+      expect.objectContaining({ id: created.id }),
+    ]);
+  });
+
+  it('saves a new database and one missing a default preference', async () => {
+    const root = await temporaryDirectory();
+    let writes = 0;
+    const persistDatabase = async (data: Uint8Array, paths: StoragePaths) => {
+      writes += 1;
+      await writeFile(paths.database, data);
+    };
+    const store = await CatchStore.open(root, { persistDatabase });
+    expect(writes).toBe(1);
+
+    // Not the last default inserted, which getRowsModified() would miss.
+    const [missing] = Object.keys(defaultPreferences);
+    const SQL = await inlineInitSqlJs();
+    const saved = new SQL.Database(await readFile(store.paths.database));
+    saved.run('DELETE FROM settings WHERE key = ?', [missing]);
+    await writeFile(store.paths.database, saved.export());
+
+    await CatchStore.open(root, { persistDatabase });
+    expect(writes).toBe(2);
+    const restored = new SQL.Database(await readFile(store.paths.database));
+    expect(
+      restored.exec('SELECT key FROM settings WHERE key = ?', [missing]),
+    ).toHaveLength(1);
   });
 });
