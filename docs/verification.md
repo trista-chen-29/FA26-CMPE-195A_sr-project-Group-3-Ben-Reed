@@ -263,3 +263,47 @@ Not verified by this documentation work:
 Those checks remain with issues #3-#5 and #11-#14. Future evidence should state
 the date, OS/architecture, artifact/model/backend, test duration, result, and
 limitations without including private file paths or lecture content.
+
+## November 16, 2026 - local macOS signing (#14)
+
+Baseline: `e90c71e`, separate branch `fix/14-macos-signing`. Environment:
+macOS 26.6.2 arm64, Node.js 25.2.1, npm 11.6.2, Electron 44.7.0.
+
+- A fresh unchanged-main `npm run package` completed, but strict code-signature
+  verification failed: `invalid Info.plist (plist or signature have been modified)`.
+- With final Forge ad-hoc signing, `npm run make` completed, producing the app
+  and `catch-darwin-arm64-1.0.0.zip`. Both the packaged app and a newly extracted
+  ZIP copy passed `codesign --verify --deep --strict`.
+- Inspection confirmed bundle identifier `com.electron.catch`, ad-hoc signing,
+  hardened runtime, and no Team ID. Main and the general helper receive JIT,
+  audio input and the approved local library-validation exception; other signed
+  code uses the helper plist with JIT and that same exception.
+- `npm test`: 409 tests in 31 files passed. Typecheck, oxlint and diff checks
+  passed. The separate #112 draft PR #128 also passed its CI check.
+- Launch failed before renderer initialization, with exit code 134. The dynamic
+  linker reported `mapping process and mapped file (non-platform) have different Team IDs`
+  when loading Electron Framework. No recording or permission check
+  ran in that intermediate build. Hardened runtime enforces library validation;
+  ad-hoc signing provides no Team ID for the executable/framework pairing.
+- After approval, the local-build library-validation exception was added. The
+  rebuilt app and freshly extracted ZIP passed strict signature verification.
+  The ZIP copy launched at `app://catch`, exposed the expected preload bridge,
+  initialized an empty SQLite profile, and returned a granted OS microphone
+  request. No OS privacy settings were reset or bypassed.
+- Generated input was verified immediately before the consented Start. A
+  28,091 ms clip saved with status ready, the generated track ended, and playback
+  advanced to 0.234 seconds. Model workers were mocked: this verifies the
+  packaged capture/worklet/storage/playback path, not real inference or physical
+  microphone capture. Test-harness dialog timing initially left Start disabled;
+  no capture began until both consent dialogs completed in sequence.
+- `npm start` was invoked with an isolated profile and exited cleanly on Ctrl-C.
+  Vite printed its existing native-config warning about `__dirname` in
+  `vite.renderer.config.mts`; no development recording was started.
+- Second-machine installation, restart persistence, physical sleep, long-duration
+  and real-model checks remain outstanding. This unblocks a new packaged #112
+  sleep test; that branch must be combined locally with this packaging fix first.
+
+References: [Forge signing](https://www.electronforge.io/guides/code-signing/code-signing-macos),
+[Electron fuse ordering](https://www.electronjs.org/docs/latest/tutorial/fuses),
+[Apple hardened runtime](https://developer.apple.com/documentation/security/hardened-runtime),
+[Apple library validation](https://developer.apple.com/documentation/bundleresources/entitlements/com.apple.security.cs.disable-library-validation).

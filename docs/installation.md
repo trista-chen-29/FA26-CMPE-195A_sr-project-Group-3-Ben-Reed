@@ -77,8 +77,40 @@ the additional tools for [Squirrel.Windows](https://www.electronforge.io/config/
 [RPM](https://www.electronforge.io/config/makers/rpm).
 The current `package.json` still has template application metadata and no
 `author`, which Squirrel.Windows requires. Issue #14 owns installer metadata
-and the platform checks. No signing or notarization configuration is present in
-`forge.config.mts`.
+and the platform checks. `forge.config.mts` now requests a final local ad-hoc
+macOS signature and fails packaging if signing or strict signature verification
+fails. This requires macOS command-line signing tools, but no certificate or
+timestamp-server connection. Notarization is not configured.
+
+### macOS local signing checks
+
+The bundle identifier remains `com.electron.catch`. Forge signs after plist,
+fuse and ASAR integrity changes. The main app and general helper receive JIT
+and audio-input entitlements. Local ad-hoc builds also disable library
+validation because their executables and Electron Framework have no Team ID;
+the helper plist contains JIT and this same local-build exception. This permits
+loading code without the normal same-team signature check. Reassess the
+exception when adding Developer ID signing for distribution.
+The OS microphone prompt and Catch's recording consent remain separate gates.
+
+```bash
+npm run make
+codesign --verify --deep --strict --verbose=2 out/catch-darwin-arm64/catch.app
+codesign -d --entitlements - out/catch-darwin-arm64/catch.app
+```
+
+Use your actual architecture in the path. Verify a freshly extracted copy of
+the ZIP as well. A valid signature establishes bundle integrity, not successful
+launch, microphone access or Gatekeeper approval. The November 16 local check
+verified ZIP-extracted launch, a granted OS microphone request and generated
+audio capture/save/playback with mocked inference; see
+[verification evidence](verification.md#november-16-2026---local-macos-signing-14).
+This does not establish a complete classroom workflow or second-machine install.
+
+Ad-hoc signatures have no Developer ID or stable certificate-backed identity.
+Rebuilds may require fresh privacy approval. Distribution signing and
+notarization remain #14 work; do not publish this local-test configuration as a
+signed/notarized release or disable operating-system security checks to install it.
 
 ## Current platform evidence
 
