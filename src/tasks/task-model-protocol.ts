@@ -31,8 +31,10 @@ export type TaskDevice = {
   cpuSigmoid: boolean;
 };
 
-// q4f16 needs shader-f16. Intel GPUs run only after Stop: on a laptop sharing its
-// memory with the GPU, the model and a recording shouldn't compete.
+// q4f16 needs shader-f16. On the CPU the model would slow captions, so it waits
+// for the pass after Stop. Intel GPUs share memory with the rest of the laptop,
+// but with the leaner output layer an Iris Xe kept 700-980 MB free while
+// recording with both models loaded.
 export function pickTaskDevice(
   adapter: {
     isFallbackAdapter: boolean;
@@ -47,7 +49,7 @@ export function pickTaskDevice(
   )
     return { backend: 'wasm', live: false, cpuSigmoid: false };
   const intel = adapter.vendor.toLowerCase() === 'intel';
-  return { backend: 'webgpu', live: !intel, cpuSigmoid: intel };
+  return { backend: 'webgpu', live: true, cpuSigmoid: intel };
 }
 
 // Like Whisper's loader: a GPU that reports shader-f16 can still fail to start

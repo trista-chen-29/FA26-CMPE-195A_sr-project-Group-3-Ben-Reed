@@ -511,8 +511,10 @@ export function RecordingWorkspace({
       );
       if (afterStop) setError(afterStop);
       // Live suggestions carry over to the recording they came from. The pass
-      // after Stop covers anything the live extractor hadn't reached.
-      const releaseAfterPass = holdTaskModel();
+      // after Stop covers anything the live extractor hadn't reached. The model
+      // is freed meanwhile: decoding a 75-minute recording for Whisper took
+      // over 1 GB, which on an 8 GB laptop didn't fit beside it. findTasks
+      // loads it again, which takes a few seconds.
       stopLiveTasks();
       const session = liveSuggestionsRef.current ?? emptySession('idle');
       suggestionsRef.current = {
@@ -522,9 +524,7 @@ export function RecordingWorkspace({
       setSuggestions(suggestionsRef.current);
       updateLiveSuggestions(null);
       const whisper = activeWhisper.current;
-      if (whisper)
-        void transcribe(recording, liveText, whisper).finally(releaseAfterPass);
-      else releaseAfterPass();
+      if (whisper) void transcribe(recording, liveText, whisper);
     });
   deviceLost.current = () =>
     void stop(new MicrophoneError('device-lost').message);

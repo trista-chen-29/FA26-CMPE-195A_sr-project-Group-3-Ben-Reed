@@ -1624,7 +1624,8 @@ describe('task suggestions', () => {
     expect(taskModel.release).not.toHaveBeenCalled();
     stopRecording();
     await screen.findByRole('button', { name: 'Add Essay' });
-    await waitFor(() => expect(taskModel.release).toHaveBeenCalledOnce());
+    // Once at Stop, and again when the pass is done with it.
+    await waitFor(() => expect(taskModel.release).toHaveBeenCalledTimes(2));
   });
 
   it('frees Whisper before the task model starts for the pass', async () => {
@@ -1697,13 +1698,14 @@ describe('task suggestions', () => {
     await screen.findByText(/Listening for assignments/);
     finishPass(taskReply({ title: 'Essay' }));
     await waitFor(() => expect(whisper.load).toHaveBeenCalledTimes(2));
-    expect(taskModel.release).not.toHaveBeenCalled();
+    // Only the release at the first Stop: the new recording still needs it.
+    expect(taskModel.release).toHaveBeenCalledOnce();
     expect(whisper.dispose).toHaveBeenCalledOnce();
     fireEvent.click(screen.getByRole('button', { name: 'Cancel recording' }));
-    await waitFor(() => expect(taskModel.release).toHaveBeenCalledOnce());
+    await waitFor(() => expect(taskModel.release).toHaveBeenCalledTimes(2));
   });
 
-  it('keeps the task model for the pass when transcription is still running', async () => {
+  it('frees the task model while Whisper makes the full transcript', async () => {
     let finishTranscribing!: (result: unknown) => void;
     whisper.transcribe.mockReturnValue(
       new Promise((resolve) => {
@@ -1715,10 +1717,10 @@ describe('task suggestions', () => {
     await screen.findByText(/Listening for assignments/);
     stopRecording();
     await waitFor(() => expect(whisper.transcribe).toHaveBeenCalled());
-    expect(taskModel.release).not.toHaveBeenCalled();
+    expect(taskModel.release).toHaveBeenCalledOnce();
     finishTranscribing(whisperResult('The essay is due Monday.'));
     await screen.findByRole('button', { name: 'Add Essay' });
-    await waitFor(() => expect(taskModel.release).toHaveBeenCalledOnce());
+    await waitFor(() => expect(taskModel.release).toHaveBeenCalledTimes(2));
   });
 
   it('frees the task model when a recording is cancelled', async () => {
