@@ -37,20 +37,23 @@ class FakeRecorder extends EventTarget {
 }
 
 class FakeAudioContext {
+  currentTime = 1;
   static last: FakeAudioContext;
   static amplitude = 0;
   close = vi.fn(async () => {});
   audioWorklet = { addModule: vi.fn(async () => {}) };
-  source = { connect: vi.fn() };
+  source = { connect: vi.fn(), disconnect: vi.fn() };
+  analyser = {
+    fftSize: 0,
+    disconnect: vi.fn(),
+    getFloatTimeDomainData: (samples: Float32Array) =>
+      samples.fill(FakeAudioContext.amplitude),
+  };
   constructor(readonly options?: AudioContextOptions) {
     FakeAudioContext.last = this;
   }
   createAnalyser() {
-    return {
-      fftSize: 0,
-      getFloatTimeDomainData: (samples: Float32Array) =>
-        samples.fill(FakeAudioContext.amplitude),
-    };
+    return this.analyser;
   }
   createMediaStreamSource() {
     return this.source;
@@ -59,9 +62,15 @@ class FakeAudioContext {
 
 class FakeWorkletNode {
   static last: FakeWorkletNode | undefined;
+  autoFlush = true;
+  seq = 0;
+  startSample = 0;
   port = {
-    onmessage: null as ((event: MessageEvent<Float32Array>) => void) | null,
+    onmessage: null as ((event: { data: unknown }) => void) | null,
     close: vi.fn(),
+    postMessage: vi.fn(() => {
+      if (this.autoFlush) queueMicrotask(() => this.flush());
+    }),
   };
   disconnect = vi.fn();
   constructor(
@@ -72,7 +81,19 @@ class FakeWorkletNode {
     FakeWorkletNode.last = this;
   }
   emit(samples: Float32Array) {
-    this.port.onmessage?.({ data: samples } as MessageEvent<Float32Array>);
+    this.port.onmessage?.({
+      data: {
+        type: 'pcm',
+        seq: this.seq++,
+        startSample: this.startSample,
+        startFrame: this.startSample,
+        samples,
+      },
+    });
+    this.startSample += samples.length;
+  }
+  flush() {
+    this.port.onmessage?.({ data: { type: 'flushed' } });
   }
 }
 
@@ -121,6 +142,8 @@ it('requests unprocessed audio only and records a playable opus clip', async () 
   expect(clip.mimeType).toBe('audio/webm;codecs=opus');
   expect(await clip.blob.text()).toBe('headtail');
   releasedEverything();
+  expect(FakeAudioContext.last.source.disconnect).toHaveBeenCalledOnce();
+  expect(FakeAudioContext.last.analyser.disconnect).toHaveBeenCalledOnce();
 });
 
 it('returns the same clip for repeated stops and ignores a later cancel', async () => {
@@ -276,12 +299,87 @@ it('taps 16 kHz PCM blocks for live captions until stop', async () => {
 
   const block = new Float32Array(1600);
   tap.emit(block);
-  expect(onPcm).toHaveBeenCalledWith(block);
+  expect(onPcm).toHaveBeenCalledWith(block, { seq: 0, startMs: 0, endMs: 100 });
   await capture.stop();
   tap.emit(block);
   expect(onPcm).toHaveBeenCalledOnce();
   expect(tap.port.close).toHaveBeenCalled();
   expect(tap.disconnect).toHaveBeenCalled();
+});
+
+it('flushes a partial PCM tail before Stop resolves, using sample-based timestamps', async () => {
+  const onPcm = vi.fn();
+  const capture = await startMicrophone({ onPcm });
+  const tap = FakeWorkletNode.last!;
+  tap.autoFlush = false;
+  tap.emit(new Float32Array(1600));
+  const stopping = capture.stop();
+  expect(tap.port.postMessage).toHaveBeenCalledWith({ type: 'flush' });
+  expect(tap.port.close).not.toHaveBeenCalled();
+  // Delivery time is unrelated to the sample clock.
+  const tail = new Float32Array(720);
+  tap.emit(tail);
+  tap.flush();
+  await stopping;
+  expect(onPcm).toHaveBeenLastCalledWith(tail, {
+    seq: 1,
+    startMs: 100,
+    endMs: 145,
+  });
+  expect(tap.port.onmessage).toBeNull();
+  releasedEverything();
+});
+
+it('counts speech in the flushed tail when live captions are off', async () => {
+  const capture = await startMicrophone();
+  const tap = FakeWorkletNode.last!;
+  tap.autoFlush = false;
+  tap.emit(new Float32Array(1600));
+  const stopping = capture.stop();
+  tap.emit(Float32Array.from({ length: 960 }, (_, i) => 0.05 * word(i)));
+  tap.flush();
+  expect((await stopping).speechMs).toBe(60);
+  releasedEverything();
+});
+
+it('clips delayed PCM at the Stop audio-clock boundary, even without an acknowledgement', async () => {
+  vi.useFakeTimers();
+  const onPcm = vi.fn();
+  const capture = await startMicrophone({ onPcm });
+  const tap = FakeWorkletNode.last!;
+  tap.autoFlush = false;
+  tap.emit(new Float32Array(1600));
+  FakeAudioContext.last.currentTime = 0.14;
+  const stopping = capture.stop();
+  // This queued block straddles Stop; the following one is entirely later.
+  tap.emit(Float32Array.from({ length: 1600 }, (_, i) => 0.05 * word(i)));
+  tap.emit(new Float32Array(1600).fill(0.1));
+  await vi.advanceTimersByTimeAsync(1000);
+  const clip = await stopping;
+  expect(onPcm).toHaveBeenCalledTimes(2);
+  expect(onPcm.mock.calls[1][0]).toHaveLength(640);
+  expect(onPcm.mock.calls[1][1]).toEqual({ seq: 1, startMs: 100, endMs: 140 });
+  expect(clip.speechMs).toBe(40);
+  releasedEverything();
+});
+
+it('releases resources after a flush timeout or a racing Cancel', async () => {
+  vi.useFakeTimers();
+  const capture = await startMicrophone({ onPcm: vi.fn() });
+  FakeWorkletNode.last!.autoFlush = false;
+  const stopping = capture.stop();
+  await vi.advanceTimersByTimeAsync(1000);
+  await stopping;
+  releasedEverything();
+
+  const next = await startMicrophone({ onPcm: vi.fn() });
+  FakeWorkletNode.last!.autoFlush = false;
+  const nextStop = next.stop();
+  next.cancel();
+  await nextStop;
+  expect(FakeAudioContext.last.close).toHaveBeenCalledOnce();
+  expect(FakeWorkletNode.last!.disconnect).toHaveBeenCalledOnce();
+  expect(vi.getTimerCount()).toBe(0);
 });
 
 it('stops forwarding PCM on cancel', async () => {

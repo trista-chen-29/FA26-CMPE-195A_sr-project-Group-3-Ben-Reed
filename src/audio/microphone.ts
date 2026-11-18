@@ -1,7 +1,11 @@
 // Microphone capture for one recording: a playable MediaRecorder clip plus a
 // live input level. Every exit path (Stop, Cancel, a failed start) releases
 // the tracks and the AudioContext so the OS microphone indicator turns off.
-import { AudioMimeType, WHISPER_SAMPLE_RATE } from '../shared/contracts';
+import {
+  AudioMimeType,
+  WHISPER_SAMPLE_RATE,
+  type AudioSegment,
+} from '../shared/contracts';
 // no-inline: Vite would otherwise inline this small file as a data: URL,
 // which the packaged app's Content-Security-Policy blocks for scripts.
 import pcmTapUrl from './pcm-tap.worklet.js?url&no-inline';
@@ -63,8 +67,13 @@ export type StartMicrophoneOptions = {
   // The input device went away; MediaRecorder stops on its own.
   onDeviceLost?: () => void;
   // Live captions: mono PCM at WHISPER_SAMPLE_RATE in 100 ms blocks, until
-  // Stop or Cancel. The tap runs either way, to measure speech.
-  onPcm?: (samples: Float32Array) => void;
+  // Stop (including its partial tail) or Cancel. Times use the shared segment
+  // contract and are measured from captured samples, not callback arrival.
+  // The tap runs even with captions off, to measure speech for validation.
+  onPcm?: (
+    samples: Float32Array,
+    timing: Omit<AudioSegment, 'samples'>,
+  ) => void;
   // Streams each encoded chunk (about one per second, in order) instead of
   // keeping the recording in memory; the clip returned by stop() is then
   // empty. Never called after Cancel.
@@ -96,6 +105,17 @@ const speechOptions = {
   frameMs: 20,
   speechRms: 0.001,
 };
+const pcmFlushTimeoutMs = 1000;
+
+type PcmMessage =
+  | {
+      type: 'pcm';
+      seq: number;
+      startSample: number;
+      startFrame: number;
+      samples: Float32Array;
+    }
+  | { type: 'flushed' };
 
 export function pickMimeType(): string | undefined {
   return preferredMimeTypes.find(
@@ -143,17 +163,42 @@ export const startMicrophone: StartMicrophone = async ({
   let stream: MediaStream | undefined;
   let context: AudioContext | undefined;
   let tap: AudioWorkletNode | undefined;
+  let source: MediaStreamAudioSourceNode | undefined;
+  let analyser: AnalyserNode | undefined;
   let levelTimer: ReturnType<typeof setInterval> | undefined;
-  // PCM blocks are measured and forwarded only while recording, not after
-  // Stop or Cancel.
+  let finishPcm: (() => void) | undefined;
+  let released = false;
+  // Stop drains the worklet tail; Cancel discards it immediately.
   let listening = true;
+  let stopFrame = Infinity;
   const release = () => {
+    if (released) return;
+    released = true;
     listening = false;
     clearInterval(levelTimer);
+    finishPcm?.();
+    if (tap) tap.port.onmessage = null;
     tap?.port.close();
     tap?.disconnect();
+    source?.disconnect();
+    analyser?.disconnect();
     for (const track of stream?.getTracks() ?? []) track.stop();
     void context?.close().catch(() => {});
+  };
+  const flushPcm = () => {
+    if (!tap || released) return Promise.resolve();
+    return new Promise<void>((resolve) => {
+      // A stopped audio thread must not keep the microphone alive indefinitely.
+      const timeout = setTimeout(done, pcmFlushTimeoutMs);
+      function done() {
+        clearTimeout(timeout);
+        listening = false;
+        finishPcm = undefined;
+        resolve();
+      }
+      finishPcm = done;
+      tap!.port.postMessage({ type: 'flush' });
+    });
   };
 
   try {
@@ -176,9 +221,9 @@ export const startMicrophone: StartMicrophone = async ({
 
     // At 16 kHz Chromium resamples the (typically 48 kHz) track for us.
     context = new AudioContext({ sampleRate: WHISPER_SAMPLE_RATE });
-    const analyser = context.createAnalyser();
+    analyser = context.createAnalyser();
     analyser.fftSize = 2048;
-    const source = context.createMediaStreamSource(stream);
+    source = context.createMediaStreamSource(stream);
     source.connect(analyser);
     // A worklet failure is ours, not the device's: report it generically.
     await context.audioWorklet.addModule(pcmTapUrl).catch(() => {
@@ -192,19 +237,35 @@ export const startMicrophone: StartMicrophone = async ({
     });
     const noise = new NoiseFloor(speechOptions);
     let speechMs = 0;
-    tap.port.onmessage = (event: MessageEvent<Float32Array>) => {
+    tap.port.onmessage = ({ data }: MessageEvent<PcmMessage>) => {
+      if (data.type === 'flushed') {
+        finishPcm?.();
+        return;
+      }
       if (!listening) return;
-      noise.add(event.data);
+      // Delayed messages retain the pre-Stop tail, never post-Stop speech.
+      const samples = data.samples.subarray(
+        0,
+        Math.max(0, stopFrame - data.startFrame),
+      );
+      if (!samples.length) return;
+      noise.add(samples);
       const threshold = speechThreshold(noise.value, speechOptions);
-      for (const rms of frameRms(event.data, speechOptions))
+      for (const rms of frameRms(samples, speechOptions))
         if (rms >= threshold) speechMs += speechOptions.frameMs;
-      onPcm?.(event.data);
+      onPcm?.(samples, {
+        seq: data.seq,
+        startMs: Math.round((data.startSample / WHISPER_SAMPLE_RATE) * 1000),
+        endMs: Math.round(
+          ((data.startSample + samples.length) / WHISPER_SAMPLE_RATE) * 1000,
+        ),
+      });
     };
     source.connect(tap);
     const samples = new Float32Array(analyser.fftSize);
     if (onLevel)
       levelTimer = setInterval(() => {
-        analyser.getFloatTimeDomainData(samples);
+        analyser!.getFloatTimeDomainData(samples);
         onLevel(levelFromSamples(samples));
       }, levelIntervalMs);
 
@@ -238,10 +299,10 @@ export const startMicrophone: StartMicrophone = async ({
       mimeType,
       stop() {
         clip ??= (async () => {
-          listening = false;
+          stopFrame = Math.round(context!.currentTime * WHISPER_SAMPLE_RATE);
           endedAt = performance.now();
           if (recorder.state !== 'inactive') recorder.stop();
-          await stopped;
+          await Promise.all([stopped, flushPcm()]);
           release();
           return {
             blob: new Blob(chunks, { type: mimeType }),

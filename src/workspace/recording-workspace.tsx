@@ -428,7 +428,9 @@ export function RecordingWorkspace({
         microphone = await startMicrophone({
           onLevel: setLevel,
           onDeviceLost: () => deviceLost.current(),
-          onPcm: captioner ? (block) => captioner.push(block) : undefined,
+          onPcm: captioner
+            ? (block, timing) => captioner.push(block, timing)
+            : undefined,
           onChunk: (chunk) =>
             upload ? upload.append(chunk) : early.push(chunk),
         });
@@ -469,8 +471,10 @@ export function RecordingWorkspace({
       const current = captureRef.current;
       if (!current || !client) return;
       const captioner = captionerRef.current;
-      captionerRef.current = null;
       const clip = await current.microphone.stop();
+      // Cancel/unmount owns disposal while the worklet tail is draining.
+      if (!mounted.current || captureRef.current !== current) return;
+      captionerRef.current = null;
       captureRef.current = null;
       let recording: Recording;
       try {

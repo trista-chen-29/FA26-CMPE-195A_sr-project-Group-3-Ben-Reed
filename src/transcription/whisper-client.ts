@@ -21,6 +21,7 @@ type WorkerLike = Pick<
 
 type Request = {
   id: number;
+  signal?: AbortSignal;
   samples: Float32Array;
   replaceable: boolean;
   resolve: (result: TranscriptionResult) => void;
@@ -31,6 +32,9 @@ export type TranscribeOptions = {
   // Live mode: a newer replaceable request rejects any replaceable request
   // still waiting (with 'superseded'), so only the latest audio is processed.
   replaceable?: boolean;
+  // Remove queued audio when its recording is cancelled. An inference already
+  // running keeps its slot until the worker replies, but its result is ignored.
+  signal?: AbortSignal;
 };
 
 const createWorker = (): WorkerLike =>
@@ -64,6 +68,10 @@ export class WhisperClient {
   private nextId = 1;
   private progressListeners = new Set<(progress: LoadProgress) => void>();
   private disposed = false;
+  private cancellations = new Map<
+    AbortSignal,
+    { requests: Set<Request>; cancel: () => void }
+  >();
 
   constructor(
     readonly model: TranscriptionModelId = defaultTranscriptionModelId,
@@ -123,24 +131,63 @@ export class WhisperClient {
 
   transcribe(
     samples: Float32Array,
-    { replaceable = false }: TranscribeOptions = {},
+    { replaceable = false, signal }: TranscribeOptions = {},
   ): Promise<TranscriptionResult> {
     if (this.disposed)
       return Promise.reject(new TranscriptionError('init-failed'));
     return new Promise((resolve, reject) => {
+      if (signal?.aborted) {
+        reject(new TranscriptionError('superseded'));
+        return;
+      }
       if (replaceable) {
         const stale = this.waiting.filter((request) => request.replaceable);
         this.waiting = this.waiting.filter((request) => !request.replaceable);
         for (const request of stale)
           request.reject(new TranscriptionError('superseded'));
       }
-      this.waiting.push({
+      const cleanup = () => {
+        if (!signal) return;
+        const group = this.cancellations.get(signal);
+        group?.requests.delete(request);
+        if (group && group.requests.size === 0) {
+          signal.removeEventListener('abort', group.cancel);
+          this.cancellations.delete(signal);
+        }
+      };
+      const request: Request = {
         id: this.nextId++,
+        signal,
         samples,
         replaceable,
-        resolve,
-        reject,
-      });
+        resolve: (result) => {
+          cleanup();
+          resolve(result);
+        },
+        reject: (error) => {
+          cleanup();
+          reject(error);
+        },
+      };
+      if (signal) {
+        let group = this.cancellations.get(signal);
+        if (!group) {
+          const requests = new Set<Request>();
+          const cancel = () => {
+            // One scan per recording, rather than one per queued segment.
+            this.waiting = this.waiting.filter(
+              (pending) => pending.signal !== signal,
+            );
+            for (const pending of requests)
+              pending.reject(new TranscriptionError('superseded'));
+          };
+          group = { requests, cancel };
+          this.cancellations.set(signal, group);
+          signal.addEventListener('abort', cancel, { once: true });
+        }
+        group.requests.add(request);
+      }
+      this.waiting.push(request);
       this.pump();
     });
   }

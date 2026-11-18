@@ -173,3 +173,18 @@ it('adapts the quiet threshold to a noisy room', () => {
   );
   expect(seconds(findCut(noisy))).toBeCloseTo(3.3, 1);
 });
+
+it('honors custom preferred and forced boundaries within the caller window', () => {
+  const custom = {
+    ...options,
+    preferCutAfterMs: 2000,
+    forceCutAtMs: 6000,
+    minGapMs: 300,
+  };
+  expect(findCut(build(['speech', 1900]), custom)).toBeNull();
+  const pause = findCut(build(['speech', 2100], ['silence', 400]), custom);
+  expect(seconds(pause)).toBeCloseTo(2.3, 1);
+  expect(findCut(build(['speech', 6000]), custom)).toBeLessThanOrEqual(
+    6 * rate,
+  );
+});
