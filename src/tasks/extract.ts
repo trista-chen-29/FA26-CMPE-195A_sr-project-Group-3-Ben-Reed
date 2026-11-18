@@ -14,9 +14,11 @@ export type Candidate = { title: string; due: string | null };
 
 // `do`, `may` and `march` are everyday words, so they count only where they could
 // be a date, or Whisper's spelling of "due". Every other word that fires during
-// ordinary teaching is kept, since it can be the only sign of a task.
+// ordinary teaching is kept, since it can be the only sign of a task. A day
+// number is matched whole, with its suffix, so the word boundary after it can't
+// fall inside "10th".
 const dateNumber =
-  '\\d|first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|eleventh|twelfth|thirteenth|fourteenth|fifteenth|sixteenth|seventeenth|eighteenth|nineteenth|twentieth|twenty|thirtieth|thirty';
+  '\\d{1,2}(?:st|nd|rd|th)?|first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|eleventh|twelfth|thirteenth|fourteenth|fifteenth|sixteenth|seventeenth|eighteenth|nineteenth|twentieth|twenty|thirtieth|thirty';
 const weekday = 'monday|tuesday|wednes\\s?day|thursday|friday|saturday|sunday';
 const taskWords = new RegExp(
   `\\b(due|do (next|this|on|by|tomorrow|tonight|${weekday})|deadline|home\\s?works?|assignments?|p\\s?-?sets?|problem sets?|quiz(zes)?|exams?|mid\\s?terms?|finals?|tests?|projects?|proposals?|reports?|essays?|papers?|labs?|presentations?|slides|modules?|surveys?|worksheets?|read|reading|pages?|chapters?|stud(y|ying)|review|notes|submit|turn(ed)? in|hand in|bring|finish|complete|sign up|${weekday}|tomorrow|tonight|next (week|class|time)|january|february|march (${dateNumber})|april|may (${dateNumber})|june|july|august|september|october|november|december)\\b`,

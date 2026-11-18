@@ -43,6 +43,7 @@ export class TaskModelClient {
     { resolve: (text: string) => void; reject: (error: Error) => void }
   >();
   private nextId = 1;
+  private holds = 0;
   private listeners = new Set<(progress: TaskModelProgress) => void>();
 
   constructor(private readonly spawn: () => WorkerLike = createWorker) {}
@@ -80,6 +81,19 @@ export class TaskModelClient {
       this.crash();
     }
     return promise;
+  }
+
+  // Each use of the model holds it, and the worker closes when the last one lets
+  // go. Counted here rather than per workspace, since this client is shared: a
+  // closed workspace finishing its pass must not close a model a new one uses.
+  hold(): () => void {
+    this.holds++;
+    let held = true;
+    return () => {
+      if (!held) return;
+      held = false;
+      if (--this.holds === 0) this.release();
+    };
   }
 
   // Frees everything the model holds. The next call starts a new worker.

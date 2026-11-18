@@ -182,7 +182,6 @@ export function RecordingWorkspace({
   // Recordings whose transcript pass hasn't saved yet.
   const finalizing = useRef(new Set<string>());
   const liveTaskRun = useRef(0);
-  const taskModelUsers = useRef(0);
   const releaseLiveTasks = useRef<(() => void) | null>(null);
   const clipUrls = useRef<string[]>([]);
   const deviceLost = useRef<() => void>(() => {});
@@ -527,15 +526,7 @@ export function RecordingWorkspace({
   };
 
   // The model holds gigabytes, so it is freed as soon as nothing needs it.
-  const holdTaskModel = () => {
-    taskModelUsers.current++;
-    let held = true;
-    return () => {
-      if (!held) return;
-      held = false;
-      if (--taskModelUsers.current === 0) getTaskModelClient().release();
-    };
-  };
+  const holdTaskModel = () => getTaskModelClient().hold();
 
   const stopLiveTasks = () => {
     liveTaskRun.current++;
@@ -570,9 +561,16 @@ export function RecordingWorkspace({
     void taskModel
       .prepare()
       .then(async (live) => {
-        if (live && mounted.current && liveTaskRun.current === run)
-          await taskModel.load();
-        return live;
+        if (!live || !mounted.current || liveTaskRun.current !== run)
+          return false;
+        if ((await taskModel.load()) === 'webgpu') return true;
+        // The GPU session fell back to WASM, which would compete with captions
+        // on the CPU. Free it until the pass after Stop.
+        if (liveTaskRun.current === run) {
+          releaseLiveTasks.current?.();
+          releaseLiveTasks.current = null;
+        }
+        return false;
       })
       .then(
         (live) => {

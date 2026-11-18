@@ -13,6 +13,8 @@ describe('mayMentionTask', () => {
     expect(mayMentionTask('It may help to draw this.')).toBe(false);
     expect(mayMentionTask('The armies march north.')).toBe(false);
     expect(mayMentionTask('Quiz results come out May 3.')).toBe(true);
+    expect(mayMentionTask('Results come out May 23.')).toBe(true);
+    expect(mayMentionTask('Sorry, make that March 10th.')).toBe(true);
     expect(mayMentionTask('It is on March fifth.')).toBe(true);
     expect(mayMentionTask('The essay is do next Friday.')).toBe(true);
   });
@@ -36,6 +38,14 @@ describe('focusWindow', () => {
         'Trees have roots. Rotations help balance. The quiz is Wednesday. Now an example.',
       ),
     ).toBe('Rotations help balance. The quiz is Wednesday.');
+  });
+
+  it('keeps a correction that gives a two-digit date', () => {
+    expect(
+      focusWindow(
+        'The poster is due March 3rd. Sorry, make that March 10th. Now, enzymes.',
+      ),
+    ).toBe('The poster is due March 3rd. Sorry, make that March 10th.');
   });
 
   it('is empty when nothing looks like a task', () => {

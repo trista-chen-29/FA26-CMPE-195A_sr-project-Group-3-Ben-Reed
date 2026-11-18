@@ -30,6 +30,19 @@ function setup() {
   return { client, workers };
 }
 
+it('closes the worker only when the last hold lets go', async () => {
+  const { client, workers } = setup();
+  const first = client.hold();
+  const second = client.hold();
+  const prepared = client.prepare();
+  first();
+  first();
+  expect(workers[0].terminate).not.toHaveBeenCalled();
+  second();
+  expect(workers[0].terminate).toHaveBeenCalledOnce();
+  await expect(prepared).rejects.toThrow('closed');
+});
+
 it('creates the worker lazily and shares one load', async () => {
   const { client, workers } = setup();
   expect(workers).toHaveLength(0);

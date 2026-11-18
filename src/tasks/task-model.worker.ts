@@ -72,7 +72,12 @@ const WEIGHTS_FILE = `${MODEL_FILE}_data`;
 const REPLY_START = '<think>\n\n</think>\n\n{"tasks';
 // Transformers.js caches under this same URL, so a copy it already downloaded
 // is reused.
-const MODEL_URL = `${env.remoteHost}${TASK_MODEL}/resolve/main/onnx/${MODEL_FILE}`;
+const fileUrl = (path: string) =>
+  `${env.remoteHost}${TASK_MODEL}/resolve/main/${path}`;
+const MODEL_URL = fileUrl(`onnx/${MODEL_FILE}`);
+// Optional to Transformers.js, but it still fetches this when the model starts,
+// and that fails offline unless the file is cached.
+const GENERATION_CONFIG_URL = fileUrl('generation_config.json');
 
 let preparing: Promise<TaskDevice> | undefined;
 let loading: Promise<{ model: Generator; backend: TaskBackend }> | undefined;
@@ -92,6 +97,13 @@ async function detectDevice(): Promise<TaskDevice> {
         }
       : null,
   );
+}
+
+async function cacheFile(cache: Cache, url: string) {
+  if (await cache.match(url)) return;
+  const response = await fetch(url);
+  if (!response.ok) throw new Error('Download failed.');
+  await cache.put(url, response);
 }
 
 async function downloadModel(cache: Cache) {
@@ -123,7 +135,9 @@ function prepare() {
     const device = await detectDevice();
     await AutoConfig.from_pretrained(TASK_MODEL);
     await AutoTokenizer.from_pretrained(TASK_MODEL);
-    await downloadModel(await caches.open(env.cacheKey));
+    const cache = await caches.open(env.cacheKey);
+    await cacheFile(cache, GENERATION_CONFIG_URL);
+    await downloadModel(cache);
     return device;
   })().catch((error: unknown) => {
     // A failed download must not poison later retries.
