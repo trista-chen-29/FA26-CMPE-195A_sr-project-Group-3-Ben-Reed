@@ -1,7 +1,8 @@
 import { expect, it, vi } from 'vitest';
-import { speechMap } from '../audio/segmenter';
+import { defaultSegmenterOptions, speechMap } from '../audio/segmenter';
 import type { TranscriptionResult } from '../shared/contracts';
 import { transcribeSlices } from './full-pass';
+import { filterSegments } from './hallucination';
 
 const rate = 16_000;
 
@@ -51,6 +52,40 @@ it('places each slice on the recording timeline', async () => {
   // An end past the slice is clamped to the slice.
   expect(result!.segments[1].endMs).toBe(Math.round(cutMs));
   expect(result!.backend).toBe('webgpu');
+});
+
+it('drops text Whisper places past the end of its slice', async () => {
+  const samples = build(['words', 60_000]);
+  const map = speechMap(samples);
+  const whisper = fakeWhisper();
+  whisper.transcribe.mockImplementationOnce(async (slice: Float32Array) => {
+    whisper.sent.push(slice);
+    const sliceMs = Math.round((slice.length / rate) * 1000);
+    return {
+      model: 'onnx-community/whisper-base.en',
+      backend: 'webgpu',
+      segments: [
+        { seq: 0, startMs: 0, endMs: sliceMs, text: 'inside' },
+        {
+          seq: 1,
+          startMs: sliceMs + 5,
+          endMs: sliceMs + 1005,
+          text: 'outside',
+        },
+      ],
+    } satisfies TranscriptionResult;
+  });
+  const result = await transcribeSlices(whisper, samples, map);
+  for (const { startMs, endMs } of result!.segments)
+    expect(startMs).toBeLessThan(endMs);
+  // The filter alone keeps it: the next slice's speech is within its slack.
+  const texts = filterSegments(
+    result!.segments,
+    map,
+    defaultSegmenterOptions.minSpeechMs,
+  ).map((s) => s.text);
+  expect(texts).toContain('inside');
+  expect(texts).not.toContain('outside');
 });
 
 it('sends copies, so the recording itself stays intact', async () => {

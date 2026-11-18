@@ -21,13 +21,14 @@ export async function transcribeSlices(
   for (const { start, end } of speechSlices(samples, map)) {
     // A copy, since the client hands what it sends over to the worker.
     last = await whisper.transcribe(samples.slice(start, end));
-    for (const segment of last.segments)
-      segments.push({
-        ...segment,
-        seq: segments.length,
-        startMs: segment.startMs + msAt(start),
-        endMs: Math.min(segment.endMs + msAt(start), msAt(end)),
-      });
+    for (const segment of last.segments) {
+      const startMs = segment.startMs + msAt(start);
+      const endMs = Math.min(segment.endMs + msAt(start), msAt(end));
+      // Text Whisper places past the audio it was given didn't come from that
+      // audio, and the speech filter would judge it by the next slice's speech.
+      if (startMs >= endMs) continue;
+      segments.push({ ...segment, seq: segments.length, startMs, endMs });
+    }
   }
   return last && { ...last, segments };
 }
