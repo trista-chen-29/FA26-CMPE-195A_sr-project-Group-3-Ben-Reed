@@ -98,6 +98,12 @@ pass after Stop saves even if it found nothing new. Otherwise a save of only
 suggestions or tasks would succeed, return the stored copy, and replace the
 transcript on screen with "processing" and no Retry button.
 
+Tasks added but not yet saved go in with those saves too. Any save that stores
+the suggestion list (the pass after Stop's, Add or Dismiss) also stores them,
+since the list already counts them as answered and they couldn't be added from
+it again. A task already stored by a concurrent save isn't added twice. The
+pass after Stop also saves while any are waiting.
+
 Suggestions are saved with their recording (`suggestions` in
 `src/shared/contracts.ts`, schema version 2 in `docs/storage.md`): the live
 ones with the transcript, in the same save, then the pass after Stop's result

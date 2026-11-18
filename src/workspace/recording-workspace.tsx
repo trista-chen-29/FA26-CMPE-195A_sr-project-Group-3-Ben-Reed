@@ -912,6 +912,21 @@ export function RecordingWorkspace({
   const acceptedFor = (id: string) =>
     suggestionsRef.current[id]?.accepted ?? [];
 
+  // Added tasks a failed save left out go in with any save that stores the
+  // suggestion list, where they already count as answered; otherwise reopening
+  // the recording would lose them. `pending` is what to clear once it saves;
+  // `tasks` skips any a concurrent save already stored.
+  const withAccepted = (id: string, base: Recording) => {
+    const pending = acceptedFor(id);
+    const tasks = [
+      ...base.tasks,
+      ...pending.filter(
+        (task) => !base.tasks.some((stored) => stored.id === task.id),
+      ),
+    ];
+    return { pending, tasks };
+  };
+
   const clearAccepted = (id: string, saved: Task[]) => {
     if (!saved.length) return;
     updateSession(id, (session) => ({
@@ -972,6 +987,7 @@ export function RecordingWorkspace({
     const session = suggestionsRef.current[recording.id];
     if (
       !unsavedFinish.current.has(recording.id) &&
+      !acceptedFor(recording.id).length &&
       (!found ||
         !session ||
         JSON.stringify(savedForm(session)) ===
@@ -981,10 +997,15 @@ export function RecordingWorkspace({
     // Its own save, after the transcript's, so a long lecture isn't held in
     // "processing" while the model runs. Quitting before it keeps the live
     // suggestions saved with the transcript.
-    const { recording: saved, saved: ok } = await save(recording, () =>
-      savedSuggestions(recording.id),
-    );
-    if (ok && mounted.current) replaceRecording(saved);
+    let carried: Task[] = [];
+    const { recording: saved, saved: ok } = await save(recording, (base) => {
+      const { pending, tasks } = withAccepted(recording.id, base);
+      carried = pending;
+      return { tasks, ...savedSuggestions(recording.id) };
+    });
+    if (!ok) return;
+    clearAccepted(recording.id, carried);
+    if (mounted.current) replaceRecording(saved);
   };
 
   const addSuggestion = (id: string) =>
@@ -1016,13 +1037,17 @@ export function RecordingWorkspace({
       }
       // Tasks a failed save left pending go in with this one. The task and
       // its suggestion leaving the list are saved together.
-      const pending = acceptedFor(selected.id);
-      const { recording: saved, saved: ok } = await save(selected, (base) => ({
-        tasks: [...base.tasks, ...pending, taskFrom(item)],
-        suggestions: savedForm(
-          dismissed(suggestionsRef.current[selected.id] ?? session, id),
-        ),
-      }));
+      let pending: Task[] = [];
+      const { recording: saved, saved: ok } = await save(selected, (base) => {
+        const carried = withAccepted(selected.id, base);
+        pending = carried.pending;
+        return {
+          tasks: [...carried.tasks, taskFrom(item)],
+          suggestions: savedForm(
+            dismissed(suggestionsRef.current[selected.id] ?? session, id),
+          ),
+        };
+      });
       // On failure the suggestion stays so the student can add it again.
       if (!ok) return;
       clearAccepted(selected.id, pending);
@@ -1040,10 +1065,15 @@ export function RecordingWorkspace({
     // can't race that one and show the recording as processing again.
     if (finalizing.current.has(selected.id)) return;
     // A failed save keeps the dismissal in memory; the next save carries it.
-    const { recording: saved, saved: ok } = await save(selected, () =>
-      savedSuggestions(selected.id),
-    );
-    if (ok && mounted.current) replaceRecording(saved);
+    let carried: Task[] = [];
+    const { recording: saved, saved: ok } = await save(selected, (base) => {
+      const { pending, tasks } = withAccepted(selected.id, base);
+      carried = pending;
+      return { tasks, ...savedSuggestions(selected.id) };
+    });
+    if (!ok) return;
+    clearAccepted(selected.id, carried);
+    if (mounted.current) replaceRecording(saved);
   };
 
   const retryTranscription = () =>
