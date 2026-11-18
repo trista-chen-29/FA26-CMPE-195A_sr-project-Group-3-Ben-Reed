@@ -21,7 +21,10 @@ function setup() {
   const client = new WhisperClient(defaultTranscriptionModelId, () => worker);
   const states: LiveState[] = [];
   const delivered: string[] = [];
+  // The pushes below pause every 5 s, the segmenter's threshold rather than
+  // the live default.
   const live = new LiveCaptioner(client, (state) => states.push(state), {
+    preferCutAfterMs: 5_000,
     onSegment: (text) => delivered.push(text),
   });
   const requests = () => sent.filter((m) => m.type === 'transcribe');

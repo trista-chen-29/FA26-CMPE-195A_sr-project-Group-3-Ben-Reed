@@ -1485,7 +1485,8 @@ describe('task suggestions', () => {
           endMs: clock / 16,
         });
       };
-      for (let t = 0; t < 5200; t += 100) emit(true);
+      // Long enough for live captions to commit at the pause (8 s).
+      for (let t = 0; t < 8200; t += 100) emit(true);
       for (let t = 0; t < 800; t += 100) emit(false);
       speechClocks.set(lastCapture, clock);
     });

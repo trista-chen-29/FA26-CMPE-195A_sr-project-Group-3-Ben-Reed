@@ -240,8 +240,8 @@ recorder card) and change nothing about the recording itself.
    re-transcribes the window as a `replaceable` request: the result is the
    grey provisional text.
 3. `findCut` (`src/audio/segmenter.ts`) looks for a pause of at least 400 ms
-   once the window passes 5 s, and forces a cut at the quietest point of the
-   last 3 s at 15 s. The audio before the cut is committed with a normal
+   once the window passes 8 s, and forces a cut at the quietest point of the
+   last 3 s at 15 s (see [Live commit length](#live-commit-length)). The audio before the cut is committed with a normal
    request, which is never dropped; committed text is shown in seq order and
    the provisional text stays on screen until its commit lands.
 4. Audio without enough speech is never sent to the model, speech is trimmed
@@ -383,6 +383,39 @@ lag label is a lower bound: it is the age of the newest captioned audio when
 its text arrives, and a word can wait up to one more pass (it read ~0.8 s on
 WebGPU and 1.7–3.4 s on WASM in these runs). Live text has more errors than
 the full pass ("what a time" for "one at a time"), which the full pass fixes.
+
+### Live commit length
+
+Text first appears from the provisional pass, so committing later doesn't hold
+it back; it gives each commit more context. Measured November 18, 2026, on the
+Intel i7-1165G7 laptop (WebGPU fp16 encoder, WASM q8 decoder).
+
+Accuracy: the real `LiveCaptioner` fed the first 20 minutes of the same four
+MIT OpenCourseWare lectures as [Full pass by speech slices](#full-pass-by-speech-slices),
+faster than real time (commits depend only on the audio), scored on the
+committed text the same way.
+
+| Commit after, forced at   | Word errors | Task words | Median commit |
+| ------------------------- | ----------- | ---------- | ------------- |
+| 5 s, 15 s (before)        | 7.50%       | 314/350    | ~4 s          |
+| **8 s, 15 s**             | **6.86%**   | 319/350    | ~6.4 s        |
+| 10 s, 20 s                | 6.62%       | 320/350    | ~8.2 s        |
+| 5 s, 15 s, 500 ms padding | 7.58%       | 313/350    | ~4 s          |
+
+Lag: 5 minutes of one lecture played in real time through the fake
+microphone, sampling the "Live · ~N s behind" label every 500 ms.
+
+| Commit after, forced at | Median     | 90th percentile | Max        |
+| ----------------------- | ---------- | --------------- | ---------- |
+| 5 s, 15 s (two runs)    | 1.4, 1.5 s | 2.4, 2.6 s      | 3.6, 3.2 s |
+| 8 s, 15 s (two runs)    | 1.6, 1.5 s | 2.7, 2.6 s      | 3.4, 3.4 s |
+| 10 s, 20 s              | 1.7 s      | 2.9 s           | 8.6 s      |
+
+8 s with the 15 s limit kept the lag within run-to-run variation, so it is the
+default. A later forced cut lets the provisional window grow, and each pass
+over it takes longer. Committed text, and the live task suggestions made from
+it, arrive a few seconds later than before; what the student sees first does
+not. Other GPUs and WASM-only machines were not measured.
 
 Progress events fire for cached model reads as well as downloads, so the UI
 says "loading" rather than "downloading".
