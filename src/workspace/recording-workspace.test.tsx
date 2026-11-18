@@ -49,6 +49,10 @@ const wordAt = (sample: number) =>
 const decodedSamples = Float32Array.from({ length: 32_000 }, (_, i) =>
   wordAt(i),
 );
+// The full pass sends a copy of each speech slice; this clip is one slice.
+const isFullPass = (samples: Float32Array) =>
+  samples.length === decodedSamples.length &&
+  samples.every((value, i) => value === decodedSamples[i]);
 vi.mock('../audio/decode', () => ({
   decodeForWhisper: vi.fn(),
 }));
@@ -1170,7 +1174,7 @@ describe('live captions', () => {
     await speak(400);
     await screen.findByText('Live words');
     whisper.transcribe.mockImplementation(async (samples: Float32Array) =>
-      samples === decodedSamples
+      isFullPass(samples)
         ? Promise.reject(new TranscriptionError('inference-failed'))
         : whisperResult('Live words.'),
     );
@@ -1857,7 +1861,7 @@ describe('task suggestions', () => {
   it('saves a task added while the transcript is being processed', async () => {
     let finishFullPass!: (result: TranscriptionResult) => void;
     whisper.transcribe.mockImplementation((samples) =>
-      samples === decodedSamples
+      isFullPass(samples)
         ? new Promise((resolve) => (finishFullPass = resolve))
         : Promise.resolve(whisperResult('The quiz is on Friday.')),
     );
@@ -2234,7 +2238,7 @@ describe('task suggestions', () => {
       'Homework 1 is due Friday. Recursion splits a problem. ' +
       'Each call gets smaller. The essay is due Monday.';
     whisper.transcribe.mockImplementation(async (samples: Float32Array) =>
-      samples === decodedSamples
+      isFullPass(samples)
         ? Promise.reject(new TranscriptionError('inference-failed'))
         : whisperResult(live),
     );

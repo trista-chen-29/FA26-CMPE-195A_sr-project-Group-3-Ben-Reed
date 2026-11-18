@@ -27,11 +27,7 @@ import {
   type MicrophoneCapture,
 } from '../audio/microphone';
 import { decodeForWhisper } from '../audio/decode';
-import {
-  defaultSegmenterOptions,
-  speechMap,
-  speechMsBetween,
-} from '../audio/segmenter';
+import { defaultSegmenterOptions, speechMap } from '../audio/segmenter';
 import type { CatchApi } from '../shared/api';
 import {
   AudioUpload,
@@ -51,6 +47,7 @@ import {
   type Backend,
   type LoadProgress,
 } from '../transcription/protocol';
+import { transcribeSlices } from '../transcription/full-pass';
 import { filterSegments } from '../transcription/hallucination';
 import { LiveCaptioner, type LiveState } from '../transcription/live';
 import {
@@ -806,12 +803,11 @@ export function RecordingWorkspace({
     let spoken: string[] = [];
     try {
       const samples = await decodeForWhisper(await loadClip(recording));
-      // Measured before the samples are transferred to the worker. A clip
-      // with no speech skips the model, which would invent text for noise.
+      // Stretches without speech never reach the model, which would invent
+      // text for noise; a clip with none at all has no result.
       const map = speechMap(samples);
       const minSpeechMs = defaultSegmenterOptions.minSpeechMs;
-      const hasSpeech = speechMsBetween(map, 0, Infinity) >= minSpeechMs;
-      const result = hasSpeech ? await whisper.transcribe(samples) : null;
+      const result = await transcribeSlices(whisper, samples, map);
       // The full pass replaces live captions; they only fill in for an
       // empty result.
       spoken = result

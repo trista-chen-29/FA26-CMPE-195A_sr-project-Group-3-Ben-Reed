@@ -47,8 +47,10 @@ still an explicit Retry action.
    the latest audio.
 3. The worker (`whisper.worker.ts`) delegates to `createWhisperEngine`, which
    picks the backend, loads the model once (a failed load can be retried) and
-   runs inference with 30 s windows, 5 s stride and timestamps. Results use
-   `TranscriptionResult` from `src/shared/contracts.ts`.
+   runs inference with timestamps. Audio over 30 s would be split into 30 s
+   windows with a 5 s stride, but the full pass after Stop sends speech slices
+   of at most 28 s instead (see [Full pass by speech slices](#full-pass-by-speech-slices)).
+   Results use `TranscriptionResult` from `src/shared/contracts.ts`.
 4. Errors are typed (`download-failed`, `init-failed`, `invalid-audio`,
    `inference-failed`) and their messages never contain audio or transcript
    text. A failed recording keeps its clip and offers Retry.
@@ -306,11 +308,60 @@ Measured with a 37 s fixture of two espeak sentences in brown noise
 | Live text in 30 s of noise-only audio | "The", "You", "So, we're going to be in the water.", a 22× loop | none                                        |
 | Full pass                             | second sentence lost ("free capture free before Thursday.")     | second sentence garbled and partly repeated |
 
-The remaining full-pass error comes from Whisper merging its overlapping
-30 s windows over noisy audio, not from noise-only text. Transcribing detected
-speech regions separately would avoid it and is planned with bounded
-long-lecture chunking. Energy gating does not handle non-stationary noise
-(typing, chatter, chairs) as well as a neural VAD such as Silero would.
+The remaining full-pass error came from Whisper merging its overlapping 30 s
+windows over noisy audio, not from noise-only text. The full pass now
+transcribes speech slices instead (below); this fixture hasn't been re-measured
+since. Energy gating does not handle non-stationary noise (typing, chatter,
+chairs) as well as a neural VAD such as Silero would.
+
+## Full pass by speech slices
+
+After Stop, `speechSlices` (`src/audio/segmenter.ts`) cuts the recording at
+pauses into slices of at most 28 s, preferring a cut after 20 s, using the
+whole clip's speech map. `transcribeSlices` (`src/transcription/full-pass.ts`)
+sends each slice with at least 250 ms of speech to Whisper on its own, places
+its segments on the recording's timeline, and skips the rest. Before, the whole
+clip went to Whisper's own 30 s windows with a 5 s overlap, whose merging
+dropped and repeated words, and noise between speech still reached the model.
+
+Measured November 18, 2026, on the Intel i7-1165G7 laptop (WebGPU fp16 encoder,
+WASM q8 decoder), through the app's real model and the same transcript filter
+as the workspace. Input: the first 20 minutes of four MIT OpenCourseWare
+lectures (CC BY-NC-SA, downloaded for local evaluation only, never committed),
+scored against their human captions after lowercasing, removing punctuation,
+speaker labels and sound tags, and writing numbers as digits. The captions are
+lightly edited, so every setting's error rate is inflated by the same amount.
+
+| Full pass                          | Word errors          | Task words¹     | Time for 80 min |
+| ---------------------------------- | -------------------- | --------------- | --------------- |
+| 30 s windows, 5 s overlap (before) | 9.51% (1,096/11,527) | 324/350 (92.6%) | 1,070 s         |
+| Speech slices, ≤28 s               | 5.92% (682/11,527)   | 321/350 (91.7%) | 671 s           |
+| Speech slices, ≤20 s               | 6.32%                | 323/350         | 717 s           |
+| ≤28 s with an fp32 WASM decoder    | 6.05%                | 322/350         | 461 s           |
+
+¹ Words task detection relies on: due, exam, quiz, problem set, reading,
+weekdays, numbers and similar.
+
+Per lecture, word errors fell from 5.1%, 10.4%, 13.6% and 7.6% to 3.4%, 5.2%,
+10.3% and 3.3%. Most of what remains in the third is students answering from
+the audience, which the lecture microphone barely picks up. Before, Whisper
+also fell into a loop there (a run of "5" over a hundred times), which the
+transcript filter removed along with the real words around it.
+
+On 60 s of pink, brown and quiet white noise and a 120 Hz hum, the 30 s
+windows produced text for all four ("So, we're going to be doing this."),
+which the transcript filter then removed; speech slices sent none of them to
+the model.
+
+The fp32 decoder made no difference to accuracy here, but was faster than q8,
+whose dynamic quantization costs time on the CPU; it is four times the
+download (208 MB against 54 MB). Beam search isn't available: Transformers.js
+4.3.1 decodes greedily. Its documented Whisper `prompt_ids` aren't used by
+`generate()` either, so a vocabulary prompt would need its own decoder input.
+
+Not verified: other GPUs (the q4 WebGPU decoder), WASM-only machines, live
+captions (unchanged, they already send short slices), accents and noisier
+rooms.
 
 ### Measured latency
 

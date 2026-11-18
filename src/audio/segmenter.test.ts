@@ -1,4 +1,4 @@
-import { expect, it } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import {
   defaultSegmenterOptions as options,
   findCut,
@@ -7,6 +7,7 @@ import {
   speechMap,
   speechMsBetween,
   speechRegion,
+  speechSlices,
 } from './segmenter';
 
 const rate = options.sampleRate;
@@ -187,4 +188,59 @@ it('honors custom preferred and forced boundaries within the caller window', () 
   expect(findCut(build(['speech', 6000]), custom)).toBeLessThanOrEqual(
     6 * rate,
   );
+});
+
+describe('speechSlices', () => {
+  const slices = (samples: Float32Array) =>
+    speechSlices(samples, speechMap(samples)).map(({ start, end }) => [
+      seconds(start),
+      seconds(end),
+    ]);
+
+  it('cuts long speech at pauses into slices of at most 28 seconds', () => {
+    const clip = build(
+      ['words', 22_000],
+      ['silence', 800],
+      ['words', 22_000],
+      ['silence', 800],
+      ['words', 10_000],
+    );
+    const result = slices(clip);
+    expect(result).toHaveLength(3);
+    // Each cut falls in a pause, and together the slices cover the clip.
+    expect(result[0][1]).toBeGreaterThan(22);
+    expect(result[0][1]).toBeLessThan(22.8);
+    expect(result[1][0]).toBe(result[0][1]);
+    expect(result[2][1]).toBe(seconds(clip.length));
+    for (const [start, end] of result)
+      expect(end! - start!).toBeLessThanOrEqual(28);
+  });
+
+  it('forces a cut in speech with no pause', () => {
+    // The gaps between these words are too short to count as pauses.
+    const result = slices(build(['words', 60_000]));
+    expect(result.length).toBeGreaterThanOrEqual(3);
+    for (const [start, end] of result)
+      expect(end! - start!).toBeLessThanOrEqual(28);
+  });
+
+  it('leaves out long stretches without speech', () => {
+    const result = slices(
+      build(['words', 5_000], ['silence', 60_000], ['words', 5_000]),
+    );
+    expect(result.length).toBeGreaterThanOrEqual(2);
+    expect(result[0][0]).toBe(0);
+    expect(result.at(-1)![1]).toBe(70);
+    // Slices keep some of the silence around speech, but at least 20 s of it
+    // never reaches the model.
+    const covered = result.reduce(
+      (sum, [start, end]) => sum + end! - start!,
+      0,
+    );
+    expect(covered).toBeLessThanOrEqual(50);
+  });
+
+  it('finds nothing to transcribe in room noise', () => {
+    expect(slices(build(['noise', 30_000]))).toEqual([]);
+  });
 });
