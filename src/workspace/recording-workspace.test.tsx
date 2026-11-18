@@ -1923,6 +1923,75 @@ describe('task suggestions', () => {
     expect(screen.getByText('0 tasks')).toBeTruthy();
   });
 
+  it('saves an unsaved transcript with the suggestions found after it', async () => {
+    whisper.transcribe.mockResolvedValue(
+      whisperResult('The essay is due Monday.'),
+    );
+    taskModel.generate.mockResolvedValue(taskReply({ title: 'Essay' }));
+    const api = await recording({ liveTranscript: false });
+    vi.spyOn(api, 'updateRecording').mockResolvedValueOnce(
+      fail('STORAGE_FAILED', 'Disk full'),
+    );
+    stopRecording();
+    await screen.findByRole('button', { name: 'Add Essay' });
+    const [stored] = unwrap(await api.listRecordings());
+    // Saving only the suggestions would bring back the stored copy, which
+    // is still processing with no transcript.
+    await waitFor(async () =>
+      expect(unwrap(await api.getRecording(stored.id))).toMatchObject({
+        status: 'ready',
+        transcript: 'The essay is due Monday.',
+        suggestions: { pending: [{ title: 'Essay' }] },
+      }),
+    );
+    expect(screen.getByText('The essay is due Monday.')).toBeTruthy();
+    expect(screen.queryByText('Processing lecture…')).toBeNull();
+  });
+
+  it('saves an unsaved transcript with a task added after it', async () => {
+    whisper.transcribe.mockResolvedValue(
+      whisperResult('The essay is due Monday.'),
+    );
+    taskModel.generate.mockResolvedValue(taskReply({ title: 'Essay' }));
+    const api = await recording({ liveTranscript: false });
+    const update = vi.spyOn(api, 'updateRecording');
+    // The transcript save, then the save of what the pass after it found.
+    update
+      .mockResolvedValueOnce(fail('STORAGE_FAILED', 'Disk full'))
+      .mockResolvedValueOnce(fail('STORAGE_FAILED', 'Disk full'));
+    stopRecording();
+    fireEvent.click(await screen.findByRole('button', { name: 'Add Essay' }));
+    const [stored] = unwrap(await api.listRecordings());
+    await waitFor(async () =>
+      expect(unwrap(await api.getRecording(stored.id))).toMatchObject({
+        status: 'ready',
+        transcript: 'The essay is due Monday.',
+        tasks: [{ title: 'Essay' }],
+      }),
+    );
+    expect(screen.getByText('The essay is due Monday.')).toBeTruthy();
+    expect(screen.queryByText('Processing lecture…')).toBeNull();
+  });
+
+  it('waits until after Stop once the model has fallen back to WASM', async () => {
+    whisper.transcribe.mockResolvedValue(
+      whisperResult('The quiz is on Friday.'),
+    );
+    taskModel.generate.mockResolvedValue(taskReply({ title: 'Quiz' }));
+    await recording();
+    await screen.findByText(/Listening for assignments/);
+    stopRecording();
+    await screen.findByRole('button', { name: 'Add Quiz' });
+    // The GPU failed during that pass; the client now reports WASM.
+    taskModel.load.mockResolvedValue('wasm');
+    taskModel.generate.mockClear();
+    fireEvent.click(screen.getByRole('button', { name: 'New lecture' }));
+    await startRecording();
+    await screen.findByText(/after you stop on this device/);
+    await speakAndPause();
+    expect(taskModel.generate).not.toHaveBeenCalled();
+  });
+
   it('keeps tasks saved meanwhile when adding after a conflict', async () => {
     whisper.transcribe.mockResolvedValue(
       whisperResult('The essay is due Monday.'),
