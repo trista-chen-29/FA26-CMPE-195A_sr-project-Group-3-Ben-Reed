@@ -10,8 +10,8 @@ transcripts never leave it.
 1. **Keyword filter** (`mayMentionTask`). The model runs only when a committed
    segment, or the one before it, contains task-like language.
 2. **Model** ([`onnx-community/Qwen3-0.6B-ONNX`](https://huggingface.co/onnx-community/Qwen3-0.6B-ONNX),
-   Apache 2.0, q4f16, about 570 MB) in its own worker proposes tasks from the
-   likely sentences in the two newest segments.
+   Apache 2.0, q4f16, about 570 MB) in its own worker proposes task titles from
+   the likely sentences in the two newest segments.
 3. **Grounding** (`groundCandidate`). A title's words must have been spoken,
    which also rejects a title copied from a prompt example.
 4. **Due phrase and date in code** (`findDuePhrases`, `resolveDeadline`). A due
@@ -30,13 +30,38 @@ transcripts never leave it.
    repeats a saved task is hidden unless its parsed deadline is a different
    day, so this week's and next week's homework both appear.
 
-The model downloads alongside Whisper. It runs live only on WebGPU with
-`shader-f16`; Intel GPUs and CPU-only machines wait for the pass after Stop, so
-it can't slow captions there. Intel uses WASM because Whisper's WebGPU decoder
-is garbled on those GPUs and this model hasn't been tested on one. If the GPU
-session can't start, loading falls back to WASM, except after a failed
-download. With live captions off, the first download happens after Stop and
-shows its progress in the tasks panel.
+The model files download when a recording starts, alongside Whisper, but the
+model itself starts only when needed. It runs live on WebGPU with `shader-f16`,
+except on Intel GPUs. Intel GPUs and CPU-only machines start it only for the pass
+after Stop, so it holds no memory while recording. Before that pass, Whisper is
+freed if no recording or transcription still needs it, and it reloads from its
+cache at the next recording. The worker closes when nothing needs the model. If the GPU session can't
+start, loading falls back to WASM, except after a failed download. With live
+captions off, the first download happens after Stop and shows its progress in
+the tasks panel.
+
+Four things keep the model in memory on an 8 GB laptop:
+
+- **Basic graph optimization.** The default level grows the WASM heap by about
+  550 MB at load, and a WASM heap never shrinks.
+- **On-device weight splitting** (`splitOnnx`). The published file embeds its
+  weights, which then pass through the WASM heap even on a GPU. The split builds a
+  328 KB graph whose tensors point back into the original file, so nothing is
+  hosted or stored twice. It takes about 20 ms.
+- **A leaner output layer.** The published graph multiplies by a transposed copy
+  of the 311 MB embedding table, which ONNX Runtime builds on the CPU at load, so
+  both tables pass through the WASM heap and the copy stays on the GPU. It also
+  scores all 151,936 tokens for every input position. The split instead slices
+  the last position and multiplies the table as it is by the transposed hidden
+  state. On an Iris Xe with the model loaded, the WASM heap fell from 667 to about
+  370 MB, the renderer's other memory from about 1.2 GB to 375 MB, and the GPU
+  process from 1196 to about 900 MB. All 78 dev replies stayed identical. A `Gemm`
+  with `transB` saved the same but changed one reply in 78.
+- **Closing the worker** frees everything the model held.
+
+Intel GPUs garble this model's output, as they do Whisper's decoder, so their
+Sigmoid nodes run on the CPU. This looks like a GPU race, and it is a workaround
+tested only on one Iris Xe.
 
 After Stop the transcript is saved first, then the full transcript is scanned
 and replaces the live suggestions, unless that pass fails. Tasks already added
@@ -60,23 +85,74 @@ revision adds to the fresh task list rather than replacing it.
 Suggestions live in memory until added, because `src/shared/contracts.ts` has no
 state for them. Closing the app discards any not yet added.
 
+## Speed
+
+Almost all of a check's time is reply tokens: about 200 ms each on an Iris Xe,
+against 4 ms each for prompt tokens. So a check does as little as it can:
+
+- **Titles only.** Due phrases come from the text, so the model doesn't write them.
+- **The fixed prompt runs once.** Its state is kept on the CPU and reused, because
+  `generate()` frees any GPU tensor it replaces.
+- **The reply starts prefilled** with `<think></think>` and `{"tasks`. It stops
+  before the choice between `":[]` and `":["`: prefilling past it added false tasks.
+- **The reply ends when its JSON closes**, instead of waiting for the end token.
+- **Fewer checks.** `do`, `may` and `march` count only where they could be a date
+  or "due". On a synthetic teaching script, the old rules fired on 29% of segments.
+
+| Iris Xe, WebGPU               | Before  | Now   |
+| ----------------------------- | ------- | ----- |
+| Median check                  | 4.7 s   | 1.0 s |
+| 81 s lecture, Stop to tasks   | 55–65 s | 25 s  |
+| Simulated 75-minute lecture   | not run | 55 s  |
+| CPU only (WASM), median check | 30–59 s | 8 s   |
+| CPU only, 4 threads           | 8.1 s   | 3.8 s |
+
+The WASM worker uses `wasmThreads`, as Whisper does: half the logical CPUs, up to
+4, and one thread unless the page is cross-origin isolated. On the first 30 dev
+checks (November 17, 2026, Fedora 45), 4 threads took 131 s against 294 s for one,
+8 threads were no faster, and the replies were identical. On WebGPU, threads only
+help the CPU-side Sigmoid nodes, and the median moved from 1.27 s to 1.21 s.
+
+On Fedora 45 with Mesa 26.2.6, the dev replies matched November 4 exactly, but the
+median WebGPU check was 1.1–1.3 s rather than 1.0 s. Without the Sigmoid
+workaround the output is still garbage (2 of 43 tasks found).
+
+The simulated lecture is 506 synthetic segments with six planted tasks, without
+Whisper, audio or natural speech. It ran 66 checks and found all six, with seven
+false suggestions.
+
+Most of a reply token's cost is the Intel workaround: each of the 28 Sigmoid nodes
+forces a GPU sync. Forcing fewer is faster but wrong (14 nodes: 2 of 15 replies
+changed; 7 or fewer: mostly garbage). Graph levels above `basic` reach 53 ms a token
+but fuse those nodes, which brings the garbage back.
+
 ## Accuracy
 
 `src/tasks/lecture-fixtures.ts` holds labelled synthetic transcripts split into
 `dev`, for tuning, and `holdout`, for judging. A holdout whose score has shaped
-the design moves to `dev`. Measured November 3, 2026, on an AMD RX 9060 XT:
+the design moves to `dev`. Measured November 4, 2026, on an Intel Iris Xe:
 
-| Set                       | Tasks found | Dates right | No-task transcripts clean | False tasks |
-| ------------------------- | ----------- | ----------- | ------------------------- | ----------- |
-| Holdout (16, scored once) | 8/9         | 8/8         | 6/7                       | 2           |
-| Dev (54)                  | 28/34       | 24/25       | 16/23                     | 16          |
+| Set                       | Prompt | Tasks found | Dates right | No-task transcripts clean | False tasks |
+| ------------------------- | ------ | ----------- | ----------- | ------------------------- | ----------- |
+| Holdout (20, scored once) | New    | 11/11       | 9/10        | 6/10                      | 5           |
+| Holdout (20)              | Old    | 11/11       | 9/10        | 7/10                      | 5           |
+| Dev (68)                  | New    | 39/43       | 35/36       | 22/30                     | 16          |
+| Dev (68)                  | Old    | 38/43       | 34/35       | 23/30                     | 17          |
+| Dev (68), WASM            | New    | 40/43       | 36/37       | 21/30                     | 18          |
+| Holdout (20), WASM        | New    | 11/11       | 9/10        | 5/10                      | 6           |
 
-Treat the dev row as the realistic one: it includes every hard case found so
-far, and the same author wrote all of these. Two approaches were tried and
-dropped. Regex rules on the task's sentence reached 0 false tasks on dev but
-found only 4/9 on a fresh holdout. A second model question ("was the student
-told to do this?") echoed its last example, and as a classifier approved nearly
-everything for 76% more model runs.
+"Old" is the previous prompt with the same filter, so it compares prompts alone.
+Replies are repeatable on a backend: every dev reply matched across two passes.
+Treat the dev row as the realistic one, since the same author wrote all of these.
+
+Scores swing a lot with small changes to the examples. A smaller set scored 30/34
+on the earlier dev set, then 5/9 on that holdout, because the model had learned to
+answer "no". That holdout is now part of dev.
+
+Two approaches were tried and dropped. Regex rules on the task's sentence reached
+0 false tasks on dev but found only 4/9 on a fresh holdout. A second model question
+("was the student told to do this?") echoed its last example, and as a classifier
+approved nearly everything for 76% more model runs.
 
 Known weaknesses: dated course content ("corporate tax returns"), side remarks
 ("start early"), awkward titles copied from garbled speech, and tasks stated
@@ -93,8 +169,27 @@ with several false suggestions.
 
 With `--disable-gpu`, nothing ran during recording and the pass after Stop found
 two of the three tasks, but took 129 s for that 36.5 s lecture on a single thread.
-Multi-threaded WASM (#113) should cut that by roughly 3.5x. A long task-heavy
-lecture on a CPU-only machine still needs a limit or progress indicator.
+A long task-heavy lecture on a CPU-only machine still needs a limit or progress
+indicator.
 
-Not verified: natural speech, a whole lecture's GPU load and battery use,
-laptops, Intel GPUs, macOS and Windows.
+Intel i7-1165G7 with Iris Xe and 7.5 GB of RAM, `npm start` with VS Code open, an
+81 s espeak lecture with three tasks and one trap, capped at 3 GB plus 2 GB of
+swap:
+
+| Backend | Stop to tasks                      | Reply     | Lowest memory available |
+| ------- | ---------------------------------- | --------- | ----------------------- |
+| WebGPU  | about 25 s                         | 0.6–4.6 s | 434–470 MB              |
+| WASM    | about 430 s, before the speed work | 32–117 s  | 1152 MB                 |
+
+While recording, at least 2 GB stayed available. After the pass, the renderer fell
+below 200 MB. WebGPU found all three tasks. WASM found two, before the speed work, and hasn't
+been rerun through the UI since. A first run downloaded the model with
+visible progress, and a later run worked with the network blocked.
+
+Before the leaner output layer the WebGPU margin was thin: one run fell to 275 MB
+and our test watchdog stopped it, and a desktop freeze followed an earlier long
+WebGPU run on this laptop, with no cause found. If this recurs, keep Intel on WASM
+or add a RAM check.
+
+Not verified: natural speech, a whole lecture's GPU load and battery use, other
+Intel GPUs, AMD with the split model, a packaged build, macOS and Windows.

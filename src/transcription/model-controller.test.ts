@@ -132,3 +132,23 @@ it('forwards loading progress only for the duration of activation', async () => 
   expect(progress).toHaveBeenCalledWith({ loaded: 5, total: 10 });
   expect(client.listeners.size).toBe(0);
 });
+
+it('frees an idle model and starts a fresh client for the same model', async () => {
+  const { clients, controller } = setup();
+  await controller.activate(base, { load: true });
+  await controller.release();
+  expect(clients[0].dispose).toHaveBeenCalledOnce();
+  expect(controller.activeModel).toBeUndefined();
+  const next = await controller.activate(base, { load: true });
+  expect(next).toBe(clients[1]);
+  expect(clients[1].load).toHaveBeenCalledOnce();
+});
+
+it('keeps a model that is still working when asked to free it', async () => {
+  const { clients, controller } = setup();
+  await controller.activate(base);
+  clients[0].isIdle = false;
+  await controller.release();
+  expect(clients[0].dispose).not.toHaveBeenCalled();
+  expect(controller.activeModel).toBe(base);
+});
