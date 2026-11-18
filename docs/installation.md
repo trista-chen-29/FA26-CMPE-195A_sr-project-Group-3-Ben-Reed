@@ -86,21 +86,38 @@ timestamp-server connection. Notarization is not configured.
 
 The bundle identifier remains `com.electron.catch`. Forge signs after plist,
 fuse and ASAR integrity changes. The main app and general helper receive JIT
-and audio-input entitlements. Local ad-hoc builds also disable library
-validation because their executables and Electron Framework have no Team ID;
-the helper plist contains JIT and this same local-build exception. This permits
-loading code without the normal same-team signature check. Reassess the
-exception when adding Developer ID signing for distribution.
+and audio-input entitlements, selected by bundle shape rather than product name.
+Entitlement paths are relative to `build/macos-signing.ts`, independent of the
+directory from which Forge is invoked.
+
+`macSigningOptions('-')` selects local ad-hoc signing without hardened runtime
+or timestamp-server access. It does not need the blanket library-validation
+exception used by the initial #129 implementation. Passing a certificate
+identity to that helper enables identity validation and hardened runtime and
+uses the signer's default timestamp behavior. This tests the configuration
+policy only; Developer ID signing/notarization still needs a real certificate
+and separate verification before distribution.
+
+Renderer, GPU and Plugin helpers retain `@electron/osx-sign`'s per-helper
+entitlement defaults. In particular, Plugin retains its upstream unsigned-memory
+and library-validation exceptions; those exceptions are not added to the main,
+general, Renderer or GPU processes. Electron fuses and renderer sandbox settings
+are unchanged.
 The OS microphone prompt and Catch's recording consent remain separate gates.
 
 ```bash
 npm run make
-codesign --verify --deep --strict --verbose=2 out/catch-darwin-arm64/catch.app
-codesign -d --entitlements - out/catch-darwin-arm64/catch.app
+node scripts/verify-macos-package.mjs
+# An explicit bundle path can also verify a freshly extracted ZIP:
+node scripts/verify-macos-package.mjs /path/to/extracted/catch.app
 ```
 
-Use your actual architecture in the path. Verify a freshly extracted copy of
-the ZIP as well. A valid signature establishes bundle integrity, not successful
+The verifier discovers host macOS packages under `out/`, checks strict bundle
+integrity, the local signing mode, microphone usage text and the actual main
+and helper entitlements. The `macos-signing` CI job runs it after packaging on
+`macos-latest`; Linux CI alone cannot exercise signing. Pure tests cover renamed
+apps, different working directories and certificate/local policy selection.
+Verify a freshly extracted ZIP as well. A valid signature establishes bundle integrity, not successful
 launch, microphone access or Gatekeeper approval. The November 16 local check
 verified ZIP-extracted launch, a granted OS microphone request and generated
 audio capture/save/playback with mocked inference; see

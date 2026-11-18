@@ -3,6 +3,62 @@
 This log records commands that were actually run for issue #15. It does not
 turn mocked or packaging checks into product-feature evidence.
 
+## November 18, 2026 - macOS signing review fixes (#129)
+
+Follow-up to `73d2484` on `fix/14-macos-signing`. This supersedes the initial
+November 16 signing policy below, while preserving that historical evidence.
+
+- The main app/general helper microphone policy now follows bundle shape rather
+  than the product name. The entitlement file is located relative to the signing
+  helper, not the command's working directory.
+- Local ad-hoc builds do not enable hardened runtime. The main/general plist no
+  longer contains `disable-library-validation`, and the blanket helper override
+  is removed. Renderer/GPU/Plugin entitlements come from the installed signer's
+  defaults, including Plugin's upstream executable-memory/library exceptions.
+- Certificate identities select identity validation, hardened runtime and the
+  default timestamp behavior. This branch still builds locally with identity
+  `-`; no actual Developer ID or notarization check is claimed.
+- Pure tests cover product names, working-directory independence, helper
+  defaults and local/certificate policy selection. A new macOS CI job packages
+  and runs `scripts/verify-macos-package.mjs` to inspect the real signature,
+  microphone usage text, audio-input entitlements and helper policy.
+
+Local verification on macOS 26.6.2 arm64, Node.js 25.2.1, npm 11.6.2,
+Electron 44.7.0:
+
+- `npm test`: 419 tests in 32 files passed, including 10 signing-policy cases.
+  `npm run typecheck`, `npx oxlint`, changed-file `npx oxfmt --check`,
+  `node --check scripts/verify-macos-package.mjs` and `git diff --check` passed.
+- `npm run make` produced the app and ZIP. The app and a newly extracted ZIP
+  copy both passed `node scripts/verify-macos-package.mjs`, including strict
+  signature checks, microphone usage text/main and general-helper audio input,
+  local runtime flags, absence of blanket exceptions, and Plugin defaults.
+- An isolated copy with `productName: Catch` was packaged by invoking Forge
+  from outside the project directory. `Catch.app` passed the same verifier,
+  establishing the rename and working-directory fixes with an actual bundle.
+- The ZIP app launched at `app://catch`, initialized empty storage, and received
+  OS microphone permission. With generated input verified before Start and
+  both consent dialogs completed, an 8,956 ms clip saved with ready status;
+  its generated track ended and playback advanced to 0.230 seconds. Model
+  workers were mocked; no physical microphone or real-model result is claimed.
+- `npm start` with a separate isolated profile initialized the renderer/preload
+  bridge and empty storage, remained idle, and exited cleanly. The existing
+  Vite native-config warning about `__dirname` was unchanged.
+- The verifier rejected the previous package with
+  `main must not enable hardened runtime in local builds`. During verifier
+  development, default `codesign` text output initially caused
+  `main microphone entitlement missing`; requesting `--xml` fixed parsing.
+- One later build failed during signing with `locale.pak: No such file or directory`
+  in Electron's temporary locale resources. A retry using a dedicated temporary
+  directory completed and produced the final verified ZIP. The transient
+  failure's cause was not established; signing errors still fail packaging.
+
+Hosted macOS CI results are tracked separately on PR #129. Certificate
+signing/notarization, second-machine installation, real-model quality,
+long-duration behavior and other operating systems remain unverified. Earlier
+physical #112 sleep evidence used the previous signing policy and is not
+automatically evidence for this revised build.
+
 ## November 15, 2026 - current main demo
 
 Baseline: fetched `main` at `8f1f480695d49421f456ab1b5fbaab38698287ab`.

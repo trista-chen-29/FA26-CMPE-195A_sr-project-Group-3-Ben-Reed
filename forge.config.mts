@@ -1,5 +1,5 @@
 import type { ForgeConfig } from '@electron-forge/shared-types';
-import path from 'node:path';
+import { macSigningOptions } from './build/macos-signing';
 import electronChecksums from 'electron/checksums.json' with { type: 'json' };
 import { MakerSquirrel } from '@electron-forge/maker-squirrel';
 import { MakerZIP } from '@electron-forge/maker-zip';
@@ -17,23 +17,7 @@ const config: ForgeConfig = {
     appBundleId: 'com.electron.catch',
     // Local test builds still need a valid final signature after plist/fuse edits.
     // Ad-hoc signing provides no Developer ID or notarization for distribution.
-    osxSign: {
-      identity: '-',
-      identityValidation: false,
-      continueOnError: false,
-      strictVerify: true,
-      optionsForFile: (filePath) => ({
-        timestamp: 'none',
-        hardenedRuntime: true,
-        entitlements: path.resolve(
-          'build',
-          filePath.endsWith('/catch.app') ||
-            filePath.endsWith('/catch Helper.app')
-            ? 'entitlements.mac.plist'
-            : 'entitlements.mac.helper.plist',
-        ),
-      }),
-    },
+    osxSign: macSigningOptions('-'),
     // macOS refuses microphone access (and may crash the app) without it.
     extendInfo: {
       NSMicrophoneUsageDescription:
