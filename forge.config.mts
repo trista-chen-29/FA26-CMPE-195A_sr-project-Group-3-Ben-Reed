@@ -1,4 +1,5 @@
 import type { ForgeConfig } from '@electron-forge/shared-types';
+import { macSigningOptions } from './build/macos-signing';
 import electronChecksums from 'electron/checksums.json' with { type: 'json' };
 import { MakerSquirrel } from '@electron-forge/maker-squirrel';
 import { MakerZIP } from '@electron-forge/maker-zip';
@@ -13,6 +14,10 @@ const config: ForgeConfig = {
     asar: true,
     // Use the installed release's checksums so cached builds work offline.
     download: { checksums: electronChecksums },
+    appBundleId: 'com.electron.catch',
+    // Local test builds still need a valid final signature after plist/fuse edits.
+    // Ad-hoc signing provides no Developer ID or notarization for distribution.
+    osxSign: macSigningOptions('-'),
     // macOS refuses microphone access (and may crash the app) without it.
     extendInfo: {
       NSMicrophoneUsageDescription:

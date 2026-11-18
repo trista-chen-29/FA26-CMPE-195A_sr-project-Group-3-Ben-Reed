@@ -77,8 +77,57 @@ the additional tools for [Squirrel.Windows](https://www.electronforge.io/config/
 [RPM](https://www.electronforge.io/config/makers/rpm).
 The current `package.json` still has template application metadata and no
 `author`, which Squirrel.Windows requires. Issue #14 owns installer metadata
-and the platform checks. No signing or notarization configuration is present in
-`forge.config.mts`.
+and the platform checks. `forge.config.mts` now requests a final local ad-hoc
+macOS signature and fails packaging if signing or strict signature verification
+fails. This requires macOS command-line signing tools, but no certificate or
+timestamp-server connection. Notarization is not configured.
+
+### macOS local signing checks
+
+The bundle identifier remains `com.electron.catch`. Forge signs after plist,
+fuse and ASAR integrity changes. The main app and general helper receive JIT
+and audio-input entitlements, selected by bundle shape rather than product name.
+Entitlement paths are relative to `build/macos-signing.ts`, independent of the
+directory from which Forge is invoked.
+
+`macSigningOptions('-')` selects local ad-hoc signing without hardened runtime
+or timestamp-server access. It does not need the blanket library-validation
+exception used by the initial #129 implementation. Passing a certificate
+identity to that helper enables identity validation and hardened runtime and
+uses the signer's default timestamp behavior. This tests the configuration
+policy only; Developer ID signing/notarization still needs a real certificate
+and separate verification before distribution.
+
+Renderer, GPU and Plugin helpers retain `@electron/osx-sign`'s per-helper
+entitlement defaults. In particular, Plugin retains its upstream unsigned-memory
+and library-validation exceptions; those exceptions are not added to the main,
+general, Renderer or GPU processes. Electron fuses and renderer sandbox settings
+are unchanged.
+The OS microphone prompt and Catch's recording consent remain separate gates.
+
+```bash
+npm run make
+node scripts/verify-macos-package.mjs
+# An explicit bundle path can also verify a freshly extracted ZIP:
+node scripts/verify-macos-package.mjs /path/to/extracted/catch.app
+```
+
+The verifier discovers host macOS packages under `out/`, checks strict bundle
+integrity, the local signing mode, microphone usage text and the actual main
+and helper entitlements. The `macos-signing` CI job runs it after packaging on
+`macos-latest`; Linux CI alone cannot exercise signing. Pure tests cover renamed
+apps, different working directories and certificate/local policy selection.
+Verify a freshly extracted ZIP as well. A valid signature establishes bundle integrity, not successful
+launch, microphone access or Gatekeeper approval. The November 16 local check
+verified ZIP-extracted launch, a granted OS microphone request and generated
+audio capture/save/playback with mocked inference; see
+[verification evidence](verification.md#november-16-2026---local-macos-signing-14).
+This does not establish a complete classroom workflow or second-machine install.
+
+Ad-hoc signatures have no Developer ID or stable certificate-backed identity.
+Rebuilds may require fresh privacy approval. Distribution signing and
+notarization remain #14 work; do not publish this local-test configuration as a
+signed/notarized release or disable operating-system security checks to install it.
 
 ## Current platform evidence
 
