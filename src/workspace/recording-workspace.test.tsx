@@ -23,6 +23,7 @@ import {
   type StartMicrophoneOptions,
 } from '../audio/microphone';
 import { decodeForWhisper } from '../audio/decode';
+import type { CatchApi } from '../shared/api';
 import { fail, ok, type TranscriptionResult } from '../shared/contracts';
 import { TranscriptionError } from '../transcription/protocol';
 import { createMockApi } from '../shared/mock-api';
@@ -1895,6 +1896,86 @@ describe('task suggestions', () => {
           .sort(),
       ).toEqual(['Essay', 'Quiz']),
     );
+  });
+
+  // Reopens the recording in a new window on the same storage, as after
+  // quitting, and returns how many tasks it shows.
+  async function reopenedTasks(api: CatchApi) {
+    cleanup();
+    render(<RecordingWorkspace api={api} preview={false} />);
+    fireEvent.click(
+      await screen.findByRole('button', { name: /Untitled lecture/ }),
+    );
+    await screen.findByText('The quiz is on Friday. The essay is due Monday.');
+    return screen.queryAllByRole('checkbox').length;
+  }
+  const storedRecording = async (api: CatchApi) => {
+    const [stored] = unwrap(await api.listRecordings());
+    return unwrap(await api.getRecording(stored.id));
+  };
+
+  it('saves a task added while recording when a failed finish is recovered', async () => {
+    whisper.transcribe.mockResolvedValue(
+      whisperResult('The quiz is on Friday. The essay is due Monday.'),
+    );
+    taskModel.generate.mockResolvedValue(taskReply({ title: 'Quiz' }));
+    const api = await recording();
+    await screen.findByText(/Listening for assignments/);
+    await speakAndPause();
+    fireEvent.click(await screen.findByRole('button', { name: 'Add Quiz' }));
+    await screen.findByText('Added, saved when the recording finishes');
+    vi.spyOn(api, 'updateRecording').mockResolvedValueOnce(
+      fail('STORAGE_FAILED', 'Disk full'),
+    );
+    stopRecording();
+    // The pass after Stop recovers the transcript, and the task with it.
+    await waitFor(async () =>
+      expect(await storedRecording(api)).toMatchObject({
+        status: 'ready',
+        tasks: [{ title: 'Quiz', origin: 'extracted' }],
+        suggestions: { answered: ['Quiz'] },
+      }),
+    );
+    expect(
+      screen.queryByText('Added, saved when the recording finishes'),
+    ).toBeNull();
+    expect(await reopenedTasks(api)).toBe(1);
+    expect(screen.getByRole('checkbox', { name: 'Quiz' })).toBeTruthy();
+  });
+
+  it('saves a task added while recording with a later dismissal', async () => {
+    whisper.transcribe.mockResolvedValue(
+      whisperResult('The quiz is on Friday. The essay is due Monday.'),
+    );
+    taskModel.generate.mockResolvedValue(
+      taskReply({ title: 'Quiz' }, { title: 'Essay' }),
+    );
+    const api = await recording();
+    await screen.findByText(/Listening for assignments/);
+    await speakAndPause();
+    fireEvent.click(await screen.findByRole('button', { name: 'Add Quiz' }));
+    await screen.findByText('Added, saved when the recording finishes');
+    // The finish, then the save of what the pass after Stop found.
+    const update = vi.spyOn(api, 'updateRecording');
+    update
+      .mockResolvedValueOnce(fail('STORAGE_FAILED', 'Disk full'))
+      .mockResolvedValueOnce(fail('STORAGE_FAILED', 'Disk full'));
+    stopRecording();
+    await waitFor(() => expect(update).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(screen.queryByText(/Finding tasks/)).toBeNull());
+    expect((await storedRecording(api)).tasks).toEqual([]);
+    fireEvent.click(
+      await screen.findByRole('button', { name: 'Dismiss Essay' }),
+    );
+    await waitFor(async () =>
+      expect(await storedRecording(api)).toMatchObject({
+        status: 'ready',
+        tasks: [{ title: 'Quiz' }],
+        suggestions: { answered: ['Quiz', 'Essay'] },
+      }),
+    );
+    expect(await reopenedTasks(api)).toBe(1);
+    expect(screen.getByRole('checkbox', { name: 'Quiz' })).toBeTruthy();
   });
 
   it('keeps an added task pending when its save fails', async () => {
