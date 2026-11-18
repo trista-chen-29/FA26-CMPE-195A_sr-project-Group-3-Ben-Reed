@@ -39,7 +39,12 @@ freed if no recording or transcription still needs it, and it reloads from its
 cache at the next recording. The worker closes when nothing needs the model. If the GPU session can't
 start, loading falls back to WASM, except after a failed download. If the GPU fails
 later, while generating, the worker moves to WASM for as long as it stays open
-and retries that request once there. With live
+and retries that request once there. It also tells `TaskModelClient`, whose
+`load()` then reports WASM, so a recording that starts while that worker is
+still open waits for the pass after Stop instead of running the model on the
+CPU beside captions. A recording that is already finding tasks live when the
+GPU fails keeps doing so, on WASM, until it stops. A new worker tries the GPU
+again. With live
 captions off, the first download happens after Stop and shows its progress in
 the tasks panel.
 
@@ -84,6 +89,14 @@ and goes in with that save. Tasks added during it go in with follow-up saves
 until none are left. If a save fails, they stay marked as not saved, out of
 the task list, and the next Add saves them too. A save that meets a newer
 revision adds to the fresh task list rather than replacing it.
+
+If the transcript's own save fails, storage still has the recording as
+"processing" with no transcript, while the workspace shows the transcript.
+Every later save of that recording (the pass after Stop's suggestions, Add, or
+Dismiss) carries the unsaved status and transcript until one succeeds, and the
+pass after Stop saves even if it found nothing new. Otherwise a save of only
+suggestions or tasks would succeed, return the stored copy, and replace the
+transcript on screen with "processing" and no Retry button.
 
 Suggestions are saved with their recording (`suggestions` in
 `src/shared/contracts.ts`, schema version 2 in `docs/storage.md`): the live
