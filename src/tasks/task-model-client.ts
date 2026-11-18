@@ -140,6 +140,13 @@ export class TaskModelClient {
         return;
       case 'loaded':
         this.loading?.resolve(message.backend);
+        // Also sent when the worker moves to WASM after loading. Later calls
+        // must see that backend, not the one first resolved.
+        if (this.loading)
+          this.loading = {
+            ...this.loading,
+            promise: Promise.resolve(message.backend),
+          };
         return;
       case 'load-failed':
         this.loading?.reject(new Error('The task model could not be loaded.'));
