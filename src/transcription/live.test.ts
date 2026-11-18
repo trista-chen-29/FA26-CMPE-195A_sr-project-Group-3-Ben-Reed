@@ -64,8 +64,11 @@ const whisper = {
 const last = () => states.at(-1)!;
 const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
 
+// These tests cover how commits work, so they keep the segmenter's 5 s
+// threshold rather than the live default.
 function captioner(options: Partial<LiveOptions> = {}) {
   return new LiveCaptioner(whisper, (state) => states.push(state), {
+    preferCutAfterMs: 5_000,
     now: () => now,
     onCommit: (diagnostic) => diagnostics.push(diagnostic),
     ...options,
@@ -182,6 +185,16 @@ it('commits at a pause, keeping the provisional text until the commit lands', as
   commit!.resolve('Today we talk about sorting algorithms.');
   await flush();
   expect(last().committed).toBe('Today we talk about sorting algorithms.');
+});
+
+it('waits for 8 seconds of audio before committing by default', () => {
+  const live = new LiveCaptioner(whisper, () => {});
+  push(live, 'speech', 5000);
+  push(live, 'silence', 600);
+  expect(calls.filter((call) => !call.options?.replaceable)).toHaveLength(0);
+  push(live, 'speech', 2500);
+  push(live, 'silence', 600);
+  expect(calls.filter((call) => !call.options?.replaceable)).toHaveLength(1);
 });
 
 it('keeps the provisional text when a commit fails or comes back empty', async () => {
@@ -461,10 +474,7 @@ it('accepts a batched block longer than the forced-cut limit without losing its 
 
 it('delivers each committed segment once, in spoken order', async () => {
   const segments: string[] = [];
-  const live = new LiveCaptioner(whisper, (state) => states.push(state), {
-    now: () => now,
-    onSegment: (text) => segments.push(text),
-  });
+  const live = captioner({ onSegment: (text) => segments.push(text) });
   push(live, 'speech', 5000);
   push(live, 'silence', 600);
   push(live, 'speech', 5000);

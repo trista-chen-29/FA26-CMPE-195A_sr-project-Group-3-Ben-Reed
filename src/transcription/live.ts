@@ -74,6 +74,11 @@ const blockMs = 100;
 
 const defaultLiveOptions: LiveOptions = {
   ...defaultSegmenterOptions,
+  // Text first appears from the provisional pass, so committing later only
+  // gives each commit more context. On four real lectures 8 s instead of 5 s
+  // cut word errors from 7.5% to 6.9% with no change in caption lag; 10 s with
+  // a 20 s limit did slightly better but lagged more.
+  preferCutAfterMs: 8_000,
   minNewAudioMs: 300,
   now: () => performance.now(),
   onCommit: () => {},
