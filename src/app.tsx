@@ -612,7 +612,9 @@ export default function App() {
             </Button>
           ))}
         </nav>
-        <div className="mt-8 hidden lg:block">
+        {/* Shown at every width: below lg the sidebar is a top bar, and the
+            window can be as narrow as 720 px, so courses wrap as a row. */}
+        <div className="mt-5 lg:mt-8">
           <div className="mb-3 flex items-center justify-between pl-2 text-[10px] font-semibold tracking-[.18em] text-muted-foreground">
             <span>MY COURSES</span>
             <Button
@@ -624,7 +626,7 @@ export default function App() {
               <Plus />
             </Button>
           </div>
-          <ul className="grid gap-1">
+          <ul aria-label="My courses" className="flex flex-wrap gap-1 lg:grid">
             {notebook.courses.map((item) => (
               <li className="group/course flex items-center" key={item.name}>
                 <Popover>

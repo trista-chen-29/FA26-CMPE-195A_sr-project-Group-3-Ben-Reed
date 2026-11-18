@@ -177,6 +177,19 @@ it('adds a course that keeps across a reload and can hold sessions', async () =>
   ).toBeTruthy();
 });
 
+it('keeps course management available in the narrow layout', async () => {
+  await openNotebook();
+  // jsdom applies no breakpoints, so check for classes that hide at any width.
+  const list = screen.getByRole('list', { name: 'My courses' });
+  const controls = [
+    screen.getByRole('button', { name: 'Add course' }),
+    ...within(list).getAllByRole('button', { name: /^Change color for / }),
+    ...within(list).getAllByRole('button', { name: /^Delete / }),
+  ];
+  expect(controls.length).toBeGreaterThan(2);
+  for (const control of controls) expect(control.closest('.hidden')).toBeNull();
+});
+
 async function openColorPicker(course: string) {
   fireEvent.click(
     screen.getByRole('button', { name: `Change color for ${course}` }),
