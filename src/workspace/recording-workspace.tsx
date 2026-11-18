@@ -183,6 +183,10 @@ export function RecordingWorkspace({
   const liveExtractor = useRef<TaskExtractor | null>(null);
   // Recordings whose transcript pass hasn't saved yet.
   const finalizing = useRef(new Set<string>());
+  // A transcript pass whose save failed. Storage still says processing, so
+  // every later save of that recording carries it until one succeeds;
+  // otherwise that save's result would replace the transcript on screen.
+  const unsavedFinish = useRef(new Map<string, RecordingPatch>());
   const liveTaskRun = useRef(0);
   const releaseLiveTasks = useRef<(() => void) | null>(null);
   const clipUrls = useRef<string[]>([]);
@@ -738,8 +742,10 @@ export function RecordingWorkspace({
     recording: Recording,
     patch: RecordingPatch | ((base: Recording) => RecordingPatch),
   ): Promise<{ recording: Recording; saved: boolean }> => {
-    const patchFor = (base: Recording) =>
-      typeof patch === 'function' ? patch(base) : patch;
+    const patchFor = (base: Recording) => ({
+      ...unsavedFinish.current.get(recording.id),
+      ...(typeof patch === 'function' ? patch(base) : patch),
+    });
     if (!client)
       return {
         recording: { ...recording, ...patchFor(recording) },
@@ -756,7 +762,10 @@ export function RecordingWorkspace({
       const fresh = await client.getRecording(recording.id);
       if (fresh.ok) result = await attempt(fresh.value);
     }
-    if (result.ok) return { recording: result.value, saved: true };
+    if (result.ok) {
+      unsavedFinish.current.delete(recording.id);
+      return { recording: result.value, saved: true };
+    }
     if (mounted.current)
       setError(`Your changes could not be saved. ${result.error.message}`);
     // Unsaved tasks stay out of the list; callers keep them pending instead.
@@ -864,6 +873,7 @@ export function RecordingWorkspace({
       ),
     );
     if (ok) clearAccepted(recording.id, added);
+    else unsavedFinish.current.set(recording.id, patch);
     let late = acceptedFor(recording.id);
     while (ok && (late.length || unsent())) {
       const batch = late;
@@ -961,10 +971,11 @@ export function RecordingWorkspace({
     });
     const session = suggestionsRef.current[recording.id];
     if (
-      !found ||
-      !session ||
-      JSON.stringify(savedForm(session)) ===
-        JSON.stringify(recording.suggestions)
+      !unsavedFinish.current.has(recording.id) &&
+      (!found ||
+        !session ||
+        JSON.stringify(savedForm(session)) ===
+          JSON.stringify(recording.suggestions))
     )
       return;
     // Its own save, after the transcript's, so a long lecture isn't held in
