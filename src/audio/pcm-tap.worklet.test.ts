@@ -6,6 +6,7 @@ type Pcm = {
   type: 'pcm';
   seq: number;
   startSample: number;
+  startFrame: number;
   samples: Float32Array;
 };
 type Message = Pcm | { type: 'flushed' };
@@ -21,23 +22,31 @@ function setup(size = 1600) {
   }) => Tap;
   // Execute the actual worklet source. Transfer/detachment and stereo mixing
   // are covered here without requesting a microphone or downloading a model.
+  const scope = {
+    currentFrame: 8000,
+    Float32Array,
+    AudioWorkletProcessor: class {
+      port = {
+        onmessage: null,
+        postMessage: (message: Message, transfer: ArrayBuffer[] = []) =>
+          messages.push(structuredClone(message, { transfer })),
+      };
+    },
+    registerProcessor: (_name: string, value: typeof Processor) => {
+      Processor = value;
+    },
+  };
   runInNewContext(
     readFileSync(new URL('./pcm-tap.worklet.js', import.meta.url), 'utf8'),
-    {
-      Float32Array,
-      AudioWorkletProcessor: class {
-        port = {
-          onmessage: null,
-          postMessage: (message: Message, transfer: ArrayBuffer[] = []) =>
-            messages.push(structuredClone(message, { transfer })),
-        };
-      },
-      registerProcessor: (_name: string, value: typeof Processor) => {
-        Processor = value;
-      },
-    },
+    scope,
   );
   const tap = new Processor({ processorOptions: { blockSize: size } });
+  const process = tap.process.bind(tap);
+  tap.process = (inputs) => {
+    const result = process(inputs);
+    scope.currentFrame += inputs[0]?.[0]?.length ?? 128;
+    return result;
+  };
   return {
     tap,
     messages,
@@ -64,6 +73,8 @@ it('mixes stereo to mono across varying render quanta and transfers every sample
   const [first, tail] = messages as Pcm[];
   expect(first).toMatchObject({ type: 'pcm', seq: 0, startSample: 0 });
   expect(tail).toMatchObject({ type: 'pcm', seq: 1, startSample: 1600 });
+  expect(first.startFrame).toBe(8000);
+  expect(tail.startFrame).toBe(9600);
   expect(first.samples).toHaveLength(1600);
   expect(tail.samples).toHaveLength(112);
   for (const sample of [...first.samples, ...tail.samples])

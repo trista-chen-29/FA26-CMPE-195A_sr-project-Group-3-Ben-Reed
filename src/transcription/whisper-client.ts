@@ -21,6 +21,7 @@ type WorkerLike = Pick<
 
 type Request = {
   id: number;
+  signal?: AbortSignal;
   samples: Float32Array;
   replaceable: boolean;
   resolve: (result: TranscriptionResult) => void;
@@ -67,6 +68,10 @@ export class WhisperClient {
   private nextId = 1;
   private progressListeners = new Set<(progress: LoadProgress) => void>();
   private disposed = false;
+  private cancellations = new Map<
+    AbortSignal,
+    { requests: Set<Request>; cancel: () => void }
+  >();
 
   constructor(
     readonly model: TranscriptionModelId = defaultTranscriptionModelId,
@@ -141,13 +146,18 @@ export class WhisperClient {
         for (const request of stale)
           request.reject(new TranscriptionError('superseded'));
       }
-      const cancel = () => {
-        this.waiting = this.waiting.filter((pending) => pending !== request);
-        request.reject(new TranscriptionError('superseded'));
+      const cleanup = () => {
+        if (!signal) return;
+        const group = this.cancellations.get(signal);
+        group?.requests.delete(request);
+        if (group && group.requests.size === 0) {
+          signal.removeEventListener('abort', group.cancel);
+          this.cancellations.delete(signal);
+        }
       };
-      const cleanup = () => signal?.removeEventListener('abort', cancel);
       const request: Request = {
         id: this.nextId++,
+        signal,
         samples,
         replaceable,
         resolve: (result) => {
@@ -159,7 +169,24 @@ export class WhisperClient {
           reject(error);
         },
       };
-      signal?.addEventListener('abort', cancel, { once: true });
+      if (signal) {
+        let group = this.cancellations.get(signal);
+        if (!group) {
+          const requests = new Set<Request>();
+          const cancel = () => {
+            // One scan per recording, rather than one per queued segment.
+            this.waiting = this.waiting.filter(
+              (pending) => pending.signal !== signal,
+            );
+            for (const pending of requests)
+              pending.reject(new TranscriptionError('superseded'));
+          };
+          group = { requests, cancel };
+          this.cancellations.set(signal, group);
+          signal.addEventListener('abort', cancel, { once: true });
+        }
+        group.requests.add(request);
+      }
       this.waiting.push(request);
       this.pump();
     });

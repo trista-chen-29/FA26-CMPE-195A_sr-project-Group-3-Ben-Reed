@@ -230,7 +230,9 @@ recorder card) and change nothing about the recording itself.
    (Chromium resamples the 48 kHz track) and adds `pcm-tap.worklet.js`, an
    AudioWorklet with no outputs that posts 100 ms mono blocks. Blocks carry
    sequence numbers and sample-based timing. Stop flushes the final partial
-   block before detaching the tap; Cancel discards it immediately.
+   block before detaching the tap, clipping delayed blocks at the Stop-time
+   audio-clock boundary; Cancel discards them immediately. The captioner
+   validates sequence and timing continuity before accepting each block.
 2. `LiveCaptioner` (`src/transcription/live.ts`) keeps a window of at most
    ~15 s. Whenever the worker is free and 300 ms of new audio has arrived, it
    re-transcribes the window as a `replaceable` request: the result is the
@@ -256,7 +258,9 @@ recorder card) and change nothing about the recording itself.
 7. After Stop, the full-clip transcription replaces the live text. If it fails
    or returns nothing, the live text is kept and an alert says so.
 
-Cancellation removes that capture's queued requests. A running inference
+Cancellation removes that capture's queued requests in one pass. Cancelling
+or unmounting during Stop's tail drain also cancels the captioner and prevents
+the upload from being finalized. A running inference
 retains its worker slot until it replies, but its cancelled result is ignored;
 the next capture cannot overlap it. There is no automatic live retry; the saved
 recording's final pass and explicit Retry provide recovery. Repeated `finish()`

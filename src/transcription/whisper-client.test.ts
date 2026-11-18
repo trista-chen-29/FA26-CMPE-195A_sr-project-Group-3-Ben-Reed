@@ -246,6 +246,29 @@ it('rejects already-aborted work and detaches cancellation listeners on completi
   expect(remove).toHaveBeenCalledWith('abort', expect.any(Function));
 });
 
+it('cancels a large recording backlog through one shared abort listener', async () => {
+  const { client, worker } = setup();
+  const controller = new AbortController();
+  const add = vi.spyOn(controller.signal, 'addEventListener');
+  const remove = vi.spyOn(controller.signal, 'removeEventListener');
+  const backlog = Array.from({ length: 3000 }, () =>
+    client
+      .transcribe(new Float32Array(1), { signal: controller.signal })
+      .catch((error: unknown) => error),
+  );
+  const next = client.transcribe(new Float32Array(1));
+  expect(add).toHaveBeenCalledTimes(1);
+  controller.abort();
+  for (const error of await Promise.all(backlog))
+    expect(error).toMatchObject({ code: 'superseded' });
+  expect(remove).toHaveBeenCalledTimes(1);
+  expect(client.isIdle).toBe(false);
+  worker().reply({ type: 'result', id: 1, result: result('cancelled') });
+  expect(worker().transcribeIds()).toEqual([1, 3001]);
+  worker().reply({ type: 'result', id: 3001, result: result('next') });
+  expect(await next).toEqual(result('next'));
+});
+
 it('ignores progress, load failure, and crashes from a previous worker generation', async () => {
   const { client, worker } = setup();
   const first = client.transcribe(new Float32Array(1));

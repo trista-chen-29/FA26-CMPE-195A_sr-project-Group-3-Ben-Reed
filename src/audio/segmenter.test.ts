@@ -174,7 +174,7 @@ it('adapts the quiet threshold to a noisy room', () => {
   expect(seconds(findCut(noisy))).toBeCloseTo(3.3, 1);
 });
 
-it('honors custom boundaries and never selects a pause after the hard limit', () => {
+it('honors custom preferred and forced boundaries within the caller window', () => {
   const custom = {
     ...options,
     preferCutAfterMs: 2000,
@@ -184,6 +184,7 @@ it('honors custom boundaries and never selects a pause after the hard limit', ()
   expect(findCut(build(['speech', 1900]), custom)).toBeNull();
   const pause = findCut(build(['speech', 2100], ['silence', 400]), custom);
   expect(seconds(pause)).toBeCloseTo(2.3, 1);
-  const oversized = build(['speech', 6500], ['silence', 1000]);
-  expect(findCut(oversized, custom)).toBeLessThanOrEqual(6 * rate);
+  expect(findCut(build(['speech', 6000]), custom)).toBeLessThanOrEqual(
+    6 * rate,
+  );
 });

@@ -36,6 +36,7 @@ function setup() {
     } as MessageEvent<FromWorker>);
   };
   let sample = 0;
+  let seq = 0;
   const push = (ms: number, speech = true) => {
     for (let elapsed = 0; elapsed < ms; elapsed += 100)
       live.push(
@@ -45,6 +46,7 @@ function setup() {
             ? 0.1 * Math.sin((2 * Math.PI * 220 * i) / 16_000)
             : 0;
         }),
+        { seq: seq++, startMs: sample / 16 - 100, endMs: sample / 16 },
       );
   };
   return { client, live, states, delivered, requests, reply, push };

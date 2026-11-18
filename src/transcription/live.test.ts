@@ -71,10 +71,24 @@ function captioner(options: Partial<LiveOptions> = {}) {
     ...options,
   });
 }
+const captureClocks = new WeakMap<
+  LiveCaptioner,
+  { seq: number; samples: number }
+>();
+function feed(live: LiveCaptioner, samples: Float32Array) {
+  const clock = captureClocks.get(live) ?? { seq: 0, samples: 0 };
+  live.push(samples, {
+    seq: clock.seq++,
+    startMs: Math.round(clock.samples / 16),
+    endMs: Math.round((clock.samples + samples.length) / 16),
+  });
+  clock.samples += samples.length;
+  captureClocks.set(live, clock);
+}
 function push(live: LiveCaptioner, kind: Kind, ms: number) {
   for (let t = 0; t < ms; t += 100) {
     now += 100;
-    live.push(block(kind));
+    feed(live, block(kind));
   }
 }
 
@@ -139,7 +153,10 @@ it('trims room noise around speech before transcribing', async () => {
     now += 100;
     const words = block('speech');
     const noise = block('noise');
-    live.push(words.map((sample, i) => sample + noise[i]));
+    feed(
+      live,
+      words.map((sample, i) => sample + noise[i]),
+    );
   }
   calls[0].resolve('Good');
   await flush();
@@ -296,6 +313,54 @@ it('tolerates superseded provisional passes', async () => {
   expect(calls).toHaveLength(2);
 });
 
+it('surfaces an unexpected provisional callback error', async () => {
+  const error = new Error('Synthetic callback failure');
+  const live = new LiveCaptioner(whisper, () => {
+    throw error;
+  });
+  push(live, 'speech', 400);
+  const failed = expect(live['pass']).rejects.toBe(error);
+  calls[0].resolve('Words.');
+  await failed;
+  live.cancel();
+});
+
+it.each(['onCommit', 'onSegment'] as const)(
+  'cleans up a throwing %s callback and reports it through finish',
+  async (callback) => {
+    const error = new Error('Synthetic commit failure');
+    const live = captioner({
+      [callback]: () => {
+        throw error;
+      },
+    });
+    push(live, 'speech', 5000);
+    push(live, 'silence', 600);
+    calls
+      .find((call) => !call.options?.replaceable)!
+      .resolve('Committed words.');
+    await flush();
+    expect(live['commits'].size).toBe(0);
+    await expect(live.finish()).rejects.toBe(error);
+    live.cancel();
+  },
+);
+
+it('checks production PCM sequence and timing before accepting a block', () => {
+  const live = captioner();
+  live.push(block('speech'), { seq: 0, startMs: 0, endMs: 100 });
+  expect(() =>
+    live.push(block('speech'), { seq: 0, startMs: 100, endMs: 200 }),
+  ).toThrow('Non-contiguous live audio.');
+  expect(() =>
+    live.push(block('speech'), { seq: 1, startMs: 150, endMs: 250 }),
+  ).toThrow('Non-contiguous live audio.');
+  expect(() =>
+    live.push(block('speech'), { seq: 1, startMs: 100, endMs: 150 }),
+  ).toThrow('Non-contiguous live audio.');
+  live.push(block('speech'), { seq: 1, startMs: 100, endMs: 200 });
+});
+
 it('commits the tail on finish and returns timed segments', async () => {
   const live = captioner();
   push(live, 'speech', 5000);
@@ -336,7 +401,7 @@ it('emits nothing after cancel', async () => {
   expect(states).toHaveLength(count);
 });
 
-it('commits rather than overflowing if the segmenter never cuts', () => {
+it('honors a longer configured window before forcing a commit', () => {
   const live = new LiveCaptioner(whisper, () => {}, {
     now: () => now,
     forceCutAtMs: 60_000,
@@ -379,7 +444,7 @@ it('aborts every live request and discards late commits after cancellation', asy
 
 it('accepts a batched block longer than the forced-cut limit without losing its tail', async () => {
   const live = captioner();
-  live.push(block('speech', 31_000));
+  feed(live, block('speech', 31_000));
   const finished = live.finish();
   const commits = calls.filter((call) => !call.options?.replaceable);
   expect(commits.length).toBeGreaterThanOrEqual(3);

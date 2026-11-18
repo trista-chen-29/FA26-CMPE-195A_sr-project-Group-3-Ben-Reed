@@ -1231,6 +1231,57 @@ describe('saving recordings', () => {
     await screen.findByText('Recording — microphone in use');
   };
 
+  it.each(['unmount', 'storage failure'] as const)(
+    'does not finalize when %s cancels a pending Stop',
+    async (reason) => {
+      const api = await renderReady();
+      const finalize = vi.spyOn(api, 'finalizeAudio');
+      const cancel = vi.spyOn(api, 'cancelAudio');
+      await record();
+      act(() => {
+        for (let seq = 0; seq < 4; seq++)
+          lastCapture.options.onPcm?.(
+            decodedSamples.slice(seq * 1600, (seq + 1) * 1600),
+            {
+              seq,
+              startMs: seq * 100,
+              endMs: (seq + 1) * 100,
+            },
+          );
+      });
+      await waitFor(() => expect(whisper.transcribe).toHaveBeenCalled());
+      const liveSignals = whisper.transcribe.mock.calls.map(
+        ([, options]) => options?.signal as AbortSignal,
+      );
+      const originalStop = lastCapture.stop.getMockImplementation()!;
+      let resume!: () => void;
+      lastCapture.stop.mockImplementation(
+        () =>
+          new Promise((resolve) => {
+            resume = () => {
+              void originalStop().then(resolve);
+            };
+          }),
+      );
+      fireEvent.click(screen.getByRole('button', { name: 'Stop recording' }));
+      if (reason === 'unmount') cleanup();
+      else {
+        vi.spyOn(api, 'appendAudio').mockResolvedValue(
+          fail('STORAGE_FAILED', 'Synthetic storage failure'),
+        );
+        act(() => lastCapture.options.onChunk?.(new Blob(['synthetic'])));
+      }
+      await waitFor(() => expect(lastCapture.cancel).toHaveBeenCalled());
+      expect(liveSignals.every((signal) => signal?.aborted)).toBe(true);
+      await act(async () => {
+        resume();
+      });
+      await waitFor(() => expect(cancel).toHaveBeenCalledOnce());
+      expect(finalize).not.toHaveBeenCalled();
+      expect(unwrap(await api.listRecordings())).toEqual([]);
+    },
+  );
+
   it('stops recording when storage rejects a chunk', async () => {
     const api = await renderReady();
     vi.spyOn(api, 'appendAudio').mockResolvedValue(
@@ -1410,10 +1461,11 @@ describe('saving recordings', () => {
 });
 
 describe('task suggestions', () => {
+  const speechClocks = new WeakMap<MicrophoneCapture, number>();
   // Word-like audio followed by a pause, so the captioner commits a segment.
   const speakAndPause = () =>
     act(() => {
-      let clock = 0;
+      let clock = speechClocks.get(lastCapture) ?? 0;
       const block = (speech: boolean) =>
         Float32Array.from({ length: 1600 }, () => {
           const sample = speech ? wordAt(clock) : 0;
@@ -1431,6 +1483,7 @@ describe('task suggestions', () => {
       };
       for (let t = 0; t < 5200; t += 100) emit(true);
       for (let t = 0; t < 800; t += 100) emit(false);
+      speechClocks.set(lastCapture, clock);
     });
 
   async function recording(preferences = { liveTranscript: true }) {

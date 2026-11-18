@@ -37,6 +37,7 @@ class FakeRecorder extends EventTarget {
 }
 
 class FakeAudioContext {
+  currentTime = 1;
   static last: FakeAudioContext;
   static amplitude = 0;
   close = vi.fn(async () => {});
@@ -85,6 +86,7 @@ class FakeWorkletNode {
         type: 'pcm',
         seq: this.seq++,
         startSample: this.startSample,
+        startFrame: this.startSample,
         samples,
       },
     });
@@ -337,6 +339,27 @@ it('counts speech in the flushed tail when live captions are off', async () => {
   tap.emit(Float32Array.from({ length: 960 }, (_, i) => 0.05 * word(i)));
   tap.flush();
   expect((await stopping).speechMs).toBe(60);
+  releasedEverything();
+});
+
+it('clips delayed PCM at the Stop audio-clock boundary, even without an acknowledgement', async () => {
+  vi.useFakeTimers();
+  const onPcm = vi.fn();
+  const capture = await startMicrophone({ onPcm });
+  const tap = FakeWorkletNode.last!;
+  tap.autoFlush = false;
+  tap.emit(new Float32Array(1600));
+  FakeAudioContext.last.currentTime = 0.14;
+  const stopping = capture.stop();
+  // This queued block straddles Stop; the following one is entirely later.
+  tap.emit(Float32Array.from({ length: 1600 }, (_, i) => 0.05 * word(i)));
+  tap.emit(new Float32Array(1600).fill(0.1));
+  await vi.advanceTimersByTimeAsync(1000);
+  const clip = await stopping;
+  expect(onPcm).toHaveBeenCalledTimes(2);
+  expect(onPcm.mock.calls[1][0]).toHaveLength(640);
+  expect(onPcm.mock.calls[1][1]).toEqual({ seq: 1, startMs: 100, endMs: 140 });
+  expect(clip.speechMs).toBe(40);
   releasedEverything();
 });
 

@@ -16,10 +16,12 @@ import {
   type SpeechRegion,
 } from '../audio/segmenter';
 import type {
+  AudioSegment,
   TranscriptSegment,
   TranscriptionResult,
 } from '../shared/contracts';
 import { filterCaption } from './hallucination';
+import { TranscriptionError } from './protocol';
 import type { TranscribeOptions } from './whisper-client';
 
 export type Transcriber = {
@@ -100,7 +102,6 @@ export class LiveCaptioner {
   // Wall-clock arrival of the newest block, for lag.
   private lastBlockAt = 0;
   private samplesAtLastPass = 0;
-  private passInFlight = false;
   private provisional = '';
   private heard: Heard | null = null;
   private delivered = 0;
@@ -110,6 +111,10 @@ export class LiveCaptioner {
   private segments = new Map<number, TranscriptSegment | undefined>();
   private placeholders = new Map<number, string>();
   private commits = new Set<Promise<void>>();
+  private commitError: { cause: unknown } | undefined;
+  private pass: Promise<void> | undefined;
+  private nextPcmSeq = 0;
+  private pcmEndMs = 0;
   private readonly cancellation = new AbortController();
   private passCancellation: AbortController | undefined;
   private finishing: Promise<TranscriptSegment[]> | undefined;
@@ -127,8 +132,16 @@ export class LiveCaptioner {
     this.window = new Float32Array(this.samples(this.options.forceCutAtMs));
   }
 
-  push(block: Float32Array) {
+  push(block: Float32Array, timing: Omit<AudioSegment, 'samples'>) {
     if (this.stopped) return;
+    if (
+      timing.seq !== this.nextPcmSeq ||
+      timing.startMs !== this.pcmEndMs ||
+      Math.abs(timing.endMs - timing.startMs - this.ms(block.length)) > 1
+    )
+      throw new Error('Non-contiguous live audio.');
+    this.nextPcmSeq++;
+    this.pcmEndMs = timing.endMs;
     // A delayed or batched capture callback can hold more than one window.
     // Consume it in bounded pieces so the hard cut never grows with backlog.
     let offset = 0;
@@ -145,7 +158,6 @@ export class LiveCaptioner {
       this.lastBlockAt = this.options.now();
       const cut = findCut(this.window.subarray(0, this.length), this.options);
       if (cut !== null) this.commit(cut);
-      else if (this.length === this.window.length) this.commit(this.length);
     }
     this.schedulePass();
   }
@@ -159,6 +171,7 @@ export class LiveCaptioner {
       if (this.length) this.commit(this.length);
       this.provisional = '';
       await Promise.all(this.commits);
+      if (this.commitError) throw this.commitError.cause;
       this.window = new Float32Array(0);
       this.emit();
       return this.ordered();
@@ -266,7 +279,10 @@ export class LiveCaptioner {
                 : ('empty' as const),
           };
         },
-        () => ({ text: '', backend: null, outcome: 'failed' as const }),
+        (error: unknown) => {
+          if (!(error instanceof TranscriptionError)) throw error;
+          return { text: '', backend: null, outcome: 'failed' as const };
+        },
       )
       .then(({ text: own, backend, outcome }) => {
         if (this.cancelled) return;
@@ -283,12 +299,22 @@ export class LiveCaptioner {
         this.emit();
       });
     this.commits.add(done);
-    void done.then(() => this.commits.delete(done));
+    // Observe callback failures once, remove settled work on both paths, and
+    // propagate the original failure through finish even if it happened earlier.
+    void done.then(
+      () => {
+        this.commits.delete(done);
+      },
+      (cause: unknown) => {
+        this.commits.delete(done);
+        this.commitError ??= { cause };
+      },
+    );
     this.emit();
   }
 
   private schedulePass() {
-    if (this.passInFlight || this.stopped) return;
+    if (this.pass || this.stopped) return;
     const newSamples = this.length - this.samplesAtLastPass;
     if (
       newSamples <
@@ -310,9 +336,8 @@ export class LiveCaptioner {
     this.samplesAtLastPass = this.length;
     const windowStart = this.windowStart;
     const audioEndAt = this.lastBlockAt;
-    this.passInFlight = true;
     this.passCancellation = new AbortController();
-    this.whisper
+    this.pass = this.whisper
       .transcribe(window.slice(region.start, region.end), {
         replaceable: true,
         signal: this.passCancellation.signal,
@@ -337,11 +362,12 @@ export class LiveCaptioner {
         this.lagMs = Math.round(this.options.now() - audioEndAt + blockMs);
         this.emit();
       })
-      .catch(() => {
+      .catch((error: unknown) => {
+        if (!(error instanceof TranscriptionError)) throw error;
         // Superseded or failed: the next block schedules another pass.
       })
       .finally(() => {
-        this.passInFlight = false;
+        this.pass = undefined;
         this.schedulePass();
       });
   }

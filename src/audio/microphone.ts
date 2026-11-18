@@ -108,7 +108,13 @@ const speechOptions = {
 const pcmFlushTimeoutMs = 1000;
 
 type PcmMessage =
-  | { type: 'pcm'; seq: number; startSample: number; samples: Float32Array }
+  | {
+      type: 'pcm';
+      seq: number;
+      startSample: number;
+      startFrame: number;
+      samples: Float32Array;
+    }
   | { type: 'flushed' };
 
 export function pickMimeType(): string | undefined {
@@ -164,6 +170,7 @@ export const startMicrophone: StartMicrophone = async ({
   let released = false;
   // Stop drains the worklet tail; Cancel discards it immediately.
   let listening = true;
+  let stopFrame = Infinity;
   const release = () => {
     if (released) return;
     released = true;
@@ -236,16 +243,21 @@ export const startMicrophone: StartMicrophone = async ({
         return;
       }
       if (!listening) return;
-      noise.add(data.samples);
+      // Delayed messages retain the pre-Stop tail, never post-Stop speech.
+      const samples = data.samples.subarray(
+        0,
+        Math.max(0, stopFrame - data.startFrame),
+      );
+      if (!samples.length) return;
+      noise.add(samples);
       const threshold = speechThreshold(noise.value, speechOptions);
-      for (const rms of frameRms(data.samples, speechOptions))
+      for (const rms of frameRms(samples, speechOptions))
         if (rms >= threshold) speechMs += speechOptions.frameMs;
-      onPcm?.(data.samples, {
+      onPcm?.(samples, {
         seq: data.seq,
         startMs: Math.round((data.startSample / WHISPER_SAMPLE_RATE) * 1000),
         endMs: Math.round(
-          ((data.startSample + data.samples.length) / WHISPER_SAMPLE_RATE) *
-            1000,
+          ((data.startSample + samples.length) / WHISPER_SAMPLE_RATE) * 1000,
         ),
       });
     };
@@ -287,6 +299,7 @@ export const startMicrophone: StartMicrophone = async ({
       mimeType,
       stop() {
         clip ??= (async () => {
+          stopFrame = Math.round(context!.currentTime * WHISPER_SAMPLE_RATE);
           endedAt = performance.now();
           if (recorder.state !== 'inactive') recorder.stop();
           await Promise.all([stopped, flushPcm()]);
