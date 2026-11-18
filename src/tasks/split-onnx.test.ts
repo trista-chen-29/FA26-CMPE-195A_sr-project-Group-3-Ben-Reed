@@ -122,3 +122,83 @@ it('rejects a truncated file rather than producing a broken model', () => {
     'Truncated',
   );
 });
+
+const wiredNode = (
+  name: string,
+  op: string,
+  inputs: string[],
+  output: string,
+) =>
+  field(1, [
+    ...inputs.flatMap((input) => field(1, text(input))),
+    ...field(2, text(output)),
+    ...field(3, text(name)),
+    ...field(4, text(op)),
+  ]);
+
+const withOutputLayer = Uint8Array.from([
+  ...field(7, [
+    ...tensor('embed', large),
+    ...wiredNode('/embed/Gather', 'Gather', ['embed', 'ids'], 'hidden0'),
+    ...wiredNode(
+      '/norm',
+      'SimplifiedLayerNormalization',
+      ['hidden0'],
+      'hidden',
+    ),
+    ...wiredNode('/lm_head/Transpose', 'Transpose', ['embed'], 'embed_t'),
+    ...wiredNode('/lm_head/MatMul', 'MatMul', ['hidden', 'embed_t'], 'logits'),
+  ]),
+]);
+
+const graphNodes = (graph: Uint8Array) =>
+  readFields(readFields(graph)[0].body)
+    .filter(({ number }) => number === 1)
+    .map(({ body }) => {
+      const parts = readFields(body);
+      const strings = (n: number) =>
+        parts.filter(({ number }) => number === n).map((p) => decode(p.body));
+      return { op: strings(4)[0], inputs: strings(1), outputs: strings(2) };
+    });
+
+it('scores only the last position, reading the embedding table as it is', () => {
+  const nodes = graphNodes(splitOnnx(withOutputLayer, 'x').graph);
+  expect(nodes.map(({ op }) => op)).toEqual([
+    'Gather',
+    'SimplifiedLayerNormalization',
+    'Slice',
+    'Squeeze',
+    'Transpose',
+    'MatMul',
+    'Transpose',
+    'Unsqueeze',
+  ]);
+  const [, , slice, , , matMul, , last] = nodes;
+  expect(slice.inputs[0]).toBe('hidden');
+  expect(matMul.inputs[0]).toBe('embed');
+  expect(last.outputs).toEqual(['logits']);
+  // Nothing transposes the table itself any more.
+  expect(
+    nodes.some(({ op, inputs }) => op === 'Transpose' && inputs[0] === 'embed'),
+  ).toBe(false);
+});
+
+it('leaves an output layer it does not recognize alone', () => {
+  const shared = Uint8Array.from([
+    ...field(7, [
+      ...wiredNode('/lm_head/Transpose', 'Transpose', ['embed'], 'embed_t'),
+      ...wiredNode(
+        '/lm_head/MatMul',
+        'MatMul',
+        ['hidden', 'embed_t'],
+        'logits',
+      ),
+      ...wiredNode('/other', 'Add', ['embed_t', 'hidden'], 'other'),
+    ]),
+  ]);
+  expect(graphNodes(splitOnnx(shared, 'x').graph).map(({ op }) => op)).toEqual([
+    'Transpose',
+    'MatMul',
+    'Add',
+  ]);
+});

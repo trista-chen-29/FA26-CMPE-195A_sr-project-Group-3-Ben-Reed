@@ -40,14 +40,23 @@ start, loading falls back to WASM, except after a failed download. With live
 captions off, the first download happens after Stop and shows its progress in
 the tasks panel.
 
-Three things keep the model in memory on an 8 GB laptop:
+Four things keep the model in memory on an 8 GB laptop:
 
 - **Basic graph optimization.** The default level grows the WASM heap by about
   550 MB at load, and a WASM heap never shrinks.
 - **On-device weight splitting** (`splitOnnx`). The published file embeds its
   weights, which then pass through the WASM heap even on a GPU. The split builds a
   328 KB graph whose tensors point back into the original file, so nothing is
-  hosted or stored twice. It takes about 12 ms.
+  hosted or stored twice. It takes about 20 ms.
+- **A leaner output layer.** The published graph multiplies by a transposed copy
+  of the 311 MB embedding table, which ONNX Runtime builds on the CPU at load, so
+  both tables pass through the WASM heap and the copy stays on the GPU. It also
+  scores all 151,936 tokens for every input position. The split instead slices
+  the last position and multiplies the table as it is by the transposed hidden
+  state. On an Iris Xe with the model loaded, the WASM heap fell from 667 to about
+  370 MB, the renderer's other memory from about 1.2 GB to 375 MB, and the GPU
+  process from 1196 to about 900 MB. All 78 dev replies stayed identical. A `Gemm`
+  with `transB` saved the same but changed one reply in 78.
 - **Closing the worker** frees everything the model held.
 
 Intel GPUs garble this model's output, as they do Whisper's decoder, so their
@@ -177,9 +186,10 @@ below 200 MB. WebGPU found all three tasks. WASM found two, before the speed wor
 been rerun through the UI since. A first run downloaded the model with
 visible progress, and a later run worked with the network blocked.
 
-The WebGPU margin is thin. Before the speed work, one run fell to 275 MB and our
-test watchdog stopped it, and a desktop freeze followed an earlier long WebGPU run on this laptop, with
-no cause found. If this recurs, keep Intel on WASM or add a RAM check.
+Before the leaner output layer the WebGPU margin was thin: one run fell to 275 MB
+and our test watchdog stopped it, and a desktop freeze followed an earlier long
+WebGPU run on this laptop, with no cause found. If this recurs, keep Intel on WASM
+or add a RAM check.
 
 Not verified: natural speech, a whole lecture's GPU load and battery use, other
 Intel GPUs, AMD with the split model, a packaged build, macOS and Windows.
