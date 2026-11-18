@@ -33,18 +33,20 @@ transcripts never leave it.
 
 The model files download when a recording starts, alongside Whisper, but the
 model itself starts only when needed. It runs live on WebGPU with `shader-f16`,
-except on Intel GPUs. Intel GPUs and CPU-only machines start it only for the pass
-after Stop, so it holds no memory while recording. Before that pass, Whisper is
-freed if no recording or transcription still needs it, and it reloads from its
-cache at the next recording. The worker closes when nothing needs the model. If the GPU session can't
-start, loading falls back to WASM, except after a failed download. If the GPU fails
-later, while generating, the worker moves to WASM for as long as it stays open
-and retries that request once there. It also tells `TaskModelClient`, whose
-`load()` then reports WASM, so a recording that starts while that worker is
-still open waits for the pass after Stop instead of running the model on the
-CPU beside captions. A recording that is already finding tasks live when the
-GPU fails keeps doing so, on WASM, until it stops. A new worker tries the GPU
-again. With live
+Intel GPUs included. CPU-only machines start it only for the pass after Stop, so
+it can't slow captions there and holds no memory while recording. At Stop the
+live model is freed while Whisper makes the full transcript, then loaded again
+for the pass: decoding a 75-minute recording grew the renderer by over 1 GB.
+Before that pass, Whisper is freed if no recording or transcription still needs
+it, and it reloads from its cache at the next recording. The worker closes when
+nothing needs the model. If the GPU session can't start, loading falls back to
+WASM, except after a failed download. If the GPU fails later, while generating,
+the worker moves to WASM for as long as it stays open and retries that request
+once there. It also tells `TaskModelClient`, whose `load()` then reports WASM,
+so a recording that starts while that worker is still open waits for the pass
+after Stop instead of running the model on the CPU beside captions. A recording
+that is already finding tasks live when the GPU fails keeps doing so, on WASM,
+until it stops. A new worker tries the GPU again. With live
 captions off, the first download happens after Stop and shows its progress in
 the tasks panel.
 
@@ -238,6 +240,30 @@ Before the leaner output layer the WebGPU margin was thin: one run fell to 275 M
 and our test watchdog stopped it, and a desktop freeze followed an earlier long
 WebGPU run on this laptop, with no cause found. If this recurs, keep Intel on WASM
 or add a RAM check.
+
+Live on the same laptop with the leaner output layer (November 17, 2026), with
+Whisper and the task model both loaded while recording:
+
+| Recording                   | Checks, with the pass after Stop | Median check | Lowest available                |
+| --------------------------- | -------------------------------- | ------------ | ------------------------------- |
+| 81 s espeak lecture         | 14                               | 1.2 s        | 814 MB                          |
+| 10 min, same lecture looped | 118                              | 1.0 s        | 708 MB at load, then 893–979 MB |
+
+Live text is rougher than the final transcript, so live suggestions included a
+false "Entropy" and "Start studying" in place of the midterm; the pass after Stop
+replaced them with the three right tasks. In the 10-minute run the renderer grew
+about 15 MB a minute at first, which neither Whisper alone nor 300 back-to-back
+checks showed.
+
+A 75-minute recording of the same lecture, looped, ran 906 checks with no errors
+(median 1.0 s, longest 4.2 s). While recording, the renderer stayed around
+800–1000 MB and at least 899 MB stayed available. The first attempt held the
+task model through Stop: decoding the whole recording for Whisper then pushed
+available memory to 286 MB and our watchdog stopped the app. With the model
+freed at Stop, the low point was 512 MB, during that decode. Whisper took about
+11.5 minutes and the task pass about 7.5. The looped transcript gave 13
+suggestions, several of them recognition variants of the same midterm ("Midterm
+MM", "Midterm FMAM") that merging doesn't catch.
 
 macOS, November 15, 2026, before #130 changed how the worker loads the model:
 Apple M2 (8 GB), dev build with an isolated data folder. A 21 s lecture made

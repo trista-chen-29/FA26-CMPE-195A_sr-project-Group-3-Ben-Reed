@@ -167,7 +167,7 @@ it('picks where the model runs from the GPU', () => {
   });
   expect(pickTaskDevice(gpu('Intel', ['shader-f16']))).toEqual({
     backend: 'webgpu',
-    live: false,
+    live: true,
     cpuSigmoid: true,
   });
   expect(pickTaskDevice(gpu('amd', []))).toEqual(cpu);
