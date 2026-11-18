@@ -102,6 +102,16 @@ it('does nothing when released with no worker', () => {
   expect(workers).toHaveLength(0);
 });
 
+it('reports WASM to later loads after the worker falls back mid-run', async () => {
+  const { client, workers } = setup();
+  const first = client.load();
+  workers[0].reply({ type: 'loaded', backend: 'webgpu' });
+  expect(await first).toBe('webgpu');
+  workers[0].reply({ type: 'loaded', backend: 'wasm' });
+  expect(await client.load()).toBe('wasm');
+  expect(workers[0].sent).toEqual([{ type: 'load' }]);
+});
+
 it('rejects instead of throwing when the worker cannot be created', async () => {
   const client = new TaskModelClient(() => {
     throw new Error('No Worker here');

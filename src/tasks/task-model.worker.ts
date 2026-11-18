@@ -292,14 +292,15 @@ async function reply(model: Generator, messages: ChatMessage[]) {
 }
 
 // After a GPU failure mid-run, every later request uses WASM too. The cached
-// prompt came from the GPU session, so the WASM one builds its own.
+// prompt came from the GPU session, so the WASM one builds its own. The client
+// is told, so later recordings stop running the model beside captions.
 async function moveToWasm(gpu: Generator) {
   await gpu.dispose().catch(() => {});
   promptCache = undefined;
-  loading = createModel('wasm', false).then((model) => ({
-    model: model as unknown as Generator,
-    backend: 'wasm' as const,
-  }));
+  loading = createModel('wasm', false).then((model) => {
+    post({ type: 'loaded', backend: 'wasm' });
+    return { model: model as unknown as Generator, backend: 'wasm' as const };
+  });
   loading.catch(() => {
     loading = undefined;
   });
