@@ -40,6 +40,41 @@ Chunk-arrival delay is deliberately not treated as proof of sleep: browser
 tasks can delay MediaRecorder events while capture continues. This avoids
 stopping an otherwise uninterrupted lecture merely because the UI was busy.
 
+## Rebase verification on November 18, 2026
+
+Rebased onto main `ad441ed`, including #119, #123, #124, #129, #130,
+#131 and #132. The original pre-rebase branch is retained locally as
+`backup/112-before-main-rebase-20261118`.
+
+- Resolved conflicts in main-process startup and the microphone/worklet tests
+  and implementation. Main's diagnostics/startup failure handler remain intact.
+  The worklet source and its stereo/transfer/tail tests now match main exactly:
+  #119 already provides the flush protocol needed by #112.
+- Preserved #119's PCM sequence/sample/frame metadata, Stop audio-frame cutoff,
+  analyser cleanup and one-second flush timeout. Duration counts only accepted
+  PCM samples after applying that cutoff. Hardware tracks still stop before
+  waiting for the encoder or worklet. The delayed-PCM boundary test additionally
+  verifies a 140 ms recorded duration.
+- `npm test`: 541 passed, one opt-in real-model test skipped, across 40 files.
+  Typecheck, changed-file formatting and diff checks passed. Oxlint reported no
+  errors and only the two inherited `split-onnx.test.ts` spread warnings.
+- `npm run make` passed for macOS arm64. Both the app and a fresh ZIP extraction
+  passed main's `scripts/verify-macos-package.mjs`, checking strict signatures,
+  microphone usage/entitlements and the revised local signing/helper policy.
+- `npm start` with a fresh isolated profile exercised real main/preload power
+  events and local capture/worklet/encoding/SQLite/playback, with generated input
+  verified immediately before each Start and mocked inference. Lock-screen kept
+  capture alive. Injected suspend/resume saved once, ended the generated track,
+  retained the notice, and focused New lecture without spontaneous restart.
+  Saved duration was 3,248 ms versus 3,240 ms decoded; playback advanced. A fresh
+  consented Start followed by Cancel ended its track and left one saved clip.
+
+These are new automated/injected-event checks on the rebased code, not another
+physical lid-close or real-model pass. The historical physical macOS check below
+used the earlier signing/audio implementation. Repeat it on this packaged build,
+including live captions on, and obtain Windows Modern Standby and Linux evidence
+before closing #112. Whole-lecture decode bounds remain tracked by #5.
+
 ## Verification on November 16, 2026
 
 Baseline: `e90c71e`, branch `fix/112-stop-on-sleep`. Environment: macOS 26.6.2
