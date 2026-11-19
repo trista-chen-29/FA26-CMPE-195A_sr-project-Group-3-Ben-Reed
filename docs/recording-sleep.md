@@ -69,11 +69,122 @@ Rebased onto main `ad441ed`, including #119, #123, #124, #129, #130,
   Saved duration was 3,248 ms versus 3,240 ms decoded; playback advanced. A fresh
   consented Start followed by Cancel ended its track and left one saved clip.
 
-These are new automated/injected-event checks on the rebased code, not another
-physical lid-close or real-model pass. The historical physical macOS check below
-used the earlier signing/audio implementation. Repeat it on this packaged build,
-including live captions on, and obtain Windows Modern Standby and Linux evidence
-before closing #112. Whole-lecture decode bounds remain tracked by #5.
+These automated/injected-event checks do not establish physical sleep or
+real-model behavior. The new physical macOS retests below cover this packaged
+build, including hardware capture and real inference. Windows Modern Standby
+and Linux evidence remain required before closing #112. Whole-lecture decode
+bounds remain tracked by #5.
+
+### Packaged macOS retest with live captions on
+
+On November 18, 2026, the user closed and reopened the lid while running the
+ZIP-extracted macOS arm64 app built from the rebased code above (PR head
+`dcb101f`; its final commit changes documentation only). The app passed strict
+signature/helper-policy verification before launch and used a fresh isolated
+profile. Generated input was asserted immediately before Start; model workers
+were mocked, while capture, PCM worklet, encoding, power IPC and storage were
+real. Live captions were enabled and the mocked transcription worker received
+requests before sleep.
+
+- Real suspend/resume notifications arrived 30,847 ms apart. After wake there
+  had been one Start, the generated track was ended, capture was inactive, one
+  recording was ready and no alert appeared. The renderer had not reloaded.
+- Stored duration was 73,688 ms versus 73,680 ms decoded, excluding the sleep
+  interval. Playback advanced to 0.331 seconds. The interruption notice remained
+  visible and focus was on New lecture; Enter enabled Start for a new lecture
+  without starting another capture.
+- After terminating the idle test process and reopening the same profile,
+  History selected the single ready recording with its saved mocked transcript
+  and unchanged duration. Capture remained inactive. History still provided no
+  audio player, so reopened playback is not a pass; the existing #11 limitation
+  remains separate from the successful same-session playback above.
+
+This completes the macOS live-captions-on physical sleep check with mocked
+inference. It does not verify physical microphone release, real-model inference,
+75-minute behavior, Windows Modern Standby or Linux suspend. The captions-off
+follow-up below adds hardware and real-model evidence.
+
+### Captions off: real models and the built-in microphone
+
+On the same packaged build and date, a fresh isolated profile exercised real
+Whisper Base English and Qwen3-0.6B inference. Hardware was an Apple M5 Mac
+(`Mac17,3`, 24 GiB RAM), running macOS 26.6.2. No model responses were mocked.
+
+- A captions-off generated-speech run received real suspend/resume events
+  21,938 ms apart, stopped once and kept its notice and playable audio. Its
+  initial model download failed with: "The speech model could not be downloaded.
+  Check your internet connection and retry. Only model files are downloaded;
+  your audio stays on this device." Retry while awake produced a saved
+  transcript containing the expected fixture topics and four task suggestions.
+  The task worker reported WebGPU. These are short functional checks, not a
+  transcription/task-quality benchmark.
+- This non-looping fixture ended before sleep: stored duration was 76,552 ms,
+  versus 45,540 ms decoded (the source fixture was 45,581 ms). That run is not
+  counted as a duration-agreement pass. The hardware check below independently
+  verifies the sample/codec comparison; a continuous fixture is used for the
+  later captions-on check.
+- After the user explicitly confirmed readiness in a quiet room, the app
+  captured a prescribed non-private test sentence through the built-in
+  microphone, with captions off and real models. The observed track ended at
+  the suspend event, before the 21,938 ms sleep interval, and never restarted.
+  The user confirmed Catch was no longer actively using the microphone in
+  Control Center after wake. The test safety-cancel timer did not fire.
+- The hardware recording saved 19,928 ms, decoded to 19,920 ms and played to
+  0.314 seconds. Real inference completed without Retry, storing a transcript
+  and one task suggestion. Capture stayed inactive, the interruption notice
+  remained, focus was New lecture and no alert appeared. Enter activated New
+  lecture; Start then required a fresh unchecked professor-permission checkbox,
+  with Record disabled until confirmation. Cancelling that dialog did not
+  reopen capture.
+- A full process restart preserved both ready recordings, their exact stored
+  durations, transcripts and four/one pending suggestions. History opened both
+  and capture remained inactive. Neither reopened selection had an audio
+  player: reopened playback remains a limitation of #11, while same-session
+  playback passed.
+
+An earlier attempt received no app power events, and the system sleep log
+showed no actual sleep during its capture. It was cancelled with its track
+ended and no saved row; it is not sleep or long-duration pilot evidence. A
+premature playback probe on that empty list failed with
+`TypeError: Cannot read properties of undefined (reading 'id')`. The retry was
+coordinated after the user disconnected external display/dock connections.
+All audio stayed in isolated local test profiles; this evidence file includes
+no audio or transcript content.
+
+### Captions on: continuous generated speech and real models
+
+The final November 18 run used the same packaged app and cached real models,
+with the generated lecture looping until Stop. The fixture marker was checked
+immediately before Start. Both Whisper (including its decoder) and the task
+model reported WebGPU. Live inference results were observed before sleep;
+neither worker nor its output was mocked.
+
+- User-performed lid close produced suspend/resume events 18,763 ms apart.
+  There was one Start, the generated track ended and capture remained inactive
+  after wake. The three-minute test-harness safety stop did not fire.
+- Stored duration was 89,432 ms versus 89,400 ms decoded; audio playback
+  advanced to 0.328 seconds. Full real-model processing finished with a saved
+  transcript and five pending task suggestions, no worker failure and no alert.
+  Repeated synthetic speech and these suggestions are not a quality benchmark.
+- The notice remained visible and focus was New lecture. Enter activated it,
+  and Start required a fresh unchecked professor-permission checkbox without
+  reopening capture. The subsequent dialog was cancelled.
+- After another full process restart, all three real-model recordings were
+  ready, with unchanged durations and five/one/four pending suggestions.
+  Each opened in History, without restarting capture. Reopened playback still
+  lacked a player. The final recording's timer and History both showed 01:29.
+
+The first duration-display probe reported
+`Timer/history duration did not match the saved audio`: its regex required a
+word boundary after the time, but adjacent badge text had none. Correcting that
+test-only matcher and rerunning after restart verified both displays. No
+application code was changed for these tests.
+
+Together, these short checks cover macOS sleep with captions on/off, real-model
+completion after wake, built-in microphone release, duration, same-session
+playback, fresh consent and restart persistence. They do not establish a
+75-minute or bounded-memory pass, natural classroom accuracy, Windows Modern
+Standby or Linux suspend.
 
 ## Verification on November 16, 2026
 
@@ -172,8 +283,8 @@ can trigger Vite's full-page reload.
    and capture state. Test screen-off idle standby separately: if audio
    continues normally, it must continue recording. API documentation alone
    does not establish these device-specific behaviors.
-3. Repeat the macOS follow-up with live captions on; Linux suspend remains
-   unverified. For each check, record generated
+3. macOS captions-on/off follow-ups are recorded above; Linux suspend remains
+   unverified. For the remaining OS checks, record generated
    audio, sleep, wake and verify an inactive track, the interruption notice,
    keyboard focus and no spontaneous restart. Exercise live captions both on
    and off. Inspect playable audio and recorded duration, complete processing,
