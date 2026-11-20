@@ -218,6 +218,7 @@ export function createWhisperEngine(
   const transcribe = async (
     samples: Float32Array,
     onProgress: (progress: LoadProgress) => void,
+    timestamps = true,
   ): Promise<TranscriptionResult> => {
     if (!samples.length || !samples.every(Number.isFinite))
       throw new TranscriptionError('invalid-audio');
@@ -226,7 +227,7 @@ export function createWhisperEngine(
     let output: AsrOutput;
     try {
       output = await asr(samples, {
-        return_timestamps: true,
+        return_timestamps: timestamps,
         chunk_length_s: 30,
         stride_length_s: 5,
       });

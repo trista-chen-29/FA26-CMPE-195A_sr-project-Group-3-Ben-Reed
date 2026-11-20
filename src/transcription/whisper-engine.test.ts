@@ -211,6 +211,24 @@ it('returns timestamped segments from chunked inference', async () => {
   });
 });
 
+it('can skip timestamps and return the clip as one segment', async () => {
+  const asr = fakeAsr({ text: ' Whole slice. ' } as never);
+  const d = deps({ createPipeline: vi.fn(async () => asr) });
+  const result = await createWhisperEngine(base, d).transcribe(
+    second,
+    noProgress,
+    false,
+  );
+  expect(asr).toHaveBeenCalledWith(second, {
+    return_timestamps: false,
+    chunk_length_s: 30,
+    stride_length_s: 5,
+  });
+  expect(result.segments).toEqual([
+    { seq: 0, startMs: 0, endMs: 1000, text: 'Whole slice.' },
+  ]);
+});
+
 it('falls back to whole-text output without chunks', async () => {
   const result = await createWhisperEngine(base, deps()).transcribe(
     second,

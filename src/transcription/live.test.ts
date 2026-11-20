@@ -179,6 +179,8 @@ it('commits at a pause, keeping the provisional text until the commit lands', as
   push(live, 'silence', 600);
   const commit = calls.find((call) => !call.options?.replaceable);
   expect(commit).toBeDefined();
+  // Commits only use the text, so they skip Whisper's timestamps.
+  expect(commit!.options).toMatchObject({ timestamps: false });
   expect(commit!.samples.length).toBeGreaterThan(5 * rate);
   expect(last().provisional).toContain('Today we talk about sorting');
 
