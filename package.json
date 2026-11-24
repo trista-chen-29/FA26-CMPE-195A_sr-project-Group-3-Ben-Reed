@@ -3,7 +3,8 @@
   "productName": "catch",
   "version": "1.0.0",
   "private": true,
-  "description": "My Electron application description",
+  "description": "Records a lecture, transcribes it on this device, and turns it into a saved to-do list.",
+  "author": "Catch Team",
   "keywords": [],
   "main": ".vite/build/main.cjs",
   "scripts": {

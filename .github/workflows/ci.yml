@@ -35,3 +35,21 @@ jobs:
       - run: npm test
       - run: npm run package
       - run: node scripts/verify-macos-package.mjs
+
+  windows-installer:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - run: npm ci
+      - run: npm test
+      - run: npm run make
+      # Unsigned test build for teammates; see docs/installation.md.
+      - uses: actions/upload-artifact@v7
+        with:
+          name: catch-windows-x64-setup
+          path: out/make/squirrel.windows/x64/*Setup.exe
+          if-no-files-found: error
