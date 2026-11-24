@@ -75,9 +75,9 @@ Build distributables on a suitable machine for the target OS. Forge documents
 the additional tools for [Squirrel.Windows](https://www.electronforge.io/config/makers/squirrel.windows),
 [Debian](https://www.electronforge.io/config/makers/deb), and
 [RPM](https://www.electronforge.io/config/makers/rpm).
-The current `package.json` still has template application metadata and no
-`author`, which Squirrel.Windows requires. Issue #14 owns installer metadata
-and the platform checks. `forge.config.mts` now requests a final local ad-hoc
+Squirrel.Windows shows the `package.json` `author` as the installer's
+publisher. Issue #14 owns installer metadata and the platform checks.
+`forge.config.mts` now requests a final local ad-hoc
 macOS signature and fails packaging if signing or strict signature verification
 fails. This requires macOS command-line signing tools, but no certificate or
 timestamp-server connection. Notarization is not configured.
@@ -129,6 +129,43 @@ Rebuilds may require fresh privacy approval. Distribution signing and
 notarization remain #14 work; do not publish this local-test configuration as a
 signed/notarized release or disable operating-system security checks to install it.
 
+### Windows installer
+
+Build on Windows x64 with the pinned Node.js 24. Electron Forge 8 refuses to
+run on Node.js older than 22.13.
+
+```bash
+npm ci
+npm run make
+```
+
+This creates `out/make/squirrel.windows/x64/catch-1.0.0 Setup.exe`, about
+160 MB. Teammates who don't want to build it can download the
+`catch-windows-x64-setup` artifact from the `windows-installer` CI job; GitHub
+downloads it as a ZIP that contains the setup file.
+
+To install, run `catch-1.0.0 Setup.exe`:
+
+- It installs for the current user only and needs no administrator rights.
+  The app goes in `%LOCALAPPDATA%\catch`, with a `Catch Team > catch` Start
+  menu shortcut and a desktop shortcut, and opens when installation finishes.
+- The installer is not code-signed, so a downloaded copy is expected to show
+  "Windows protected your PC". Choose **More info**, then **Run anyway**, only
+  for a copy you built or downloaded from this repository's CI. If Smart App
+  Control is on, Windows may block unsigned apps with no override.
+- Recording needs **Settings > Privacy & security > Microphone** with
+  microphone access and "Let desktop apps access your microphone" turned on.
+- Recordings, transcripts and tasks are saved in `%APPDATA%\catch`.
+  Development runs (`npm start`) use the same folder.
+
+To uninstall, use **Settings > Apps > Installed apps > catch > Uninstall**.
+This removes the app, its shortcuts and its Apps entry but keeps
+`%APPDATA%\catch`; delete that folder to remove saved lectures. Squirrel
+leaves the old app files in `%LOCALAPPDATA%\catch` marked for removal and
+deletes them the next time an installer runs.
+
+The app uses the default Electron icon and is built for x64 only.
+
 ## Current platform evidence
 
 Evidence is tied to the dated code/machine checks below, not a claim that every
@@ -145,8 +182,11 @@ current installer passes:
   packaged/offline checks are documented in [workspace consent](workspace-consent.md)
   and [transcription](transcription.md). Those are not `.deb`/`.rpm` installer
   or 75-minute workflow evidence.
-- **Windows:** no fresh-install or complete core-workflow evidence is recorded
-  for the current `main` branch.
+- **Windows 11 Pro x64:** the Squirrel installer was built, installed, launched
+  to the first-run disclosure with new empty storage, and uninstalled on the
+  build machine. Microphone, recording, transcription, task editing and a
+  second-machine install are not yet verified. See
+  [verification evidence](verification.md#november-23-2026---windows-installer-14).
 
 Issue [#14](https://github.com/SJSU-CMPE-195/FA26-CMPE-195A_sr-project-Group-3-Ben-Reed/issues/14)
 owns the final macOS, Windows, and Linux installer evidence, signing/notarizing
@@ -154,9 +194,9 @@ decisions, and real-machine smoke tests.
 
 ## Release limitations
 
-- The macOS app is ad-hoc signed, not Developer ID signed or notarized. No
-  Windows signing evidence exists. Gatekeeper and Windows reputation checks may
-  warn or block users.
+- The macOS app is ad-hoc signed, not Developer ID signed or notarized. The
+  Windows installer is unsigned. Gatekeeper, SmartScreen and Smart App Control
+  may warn or block users.
 - Hardware minimums have not been established. Whisper uses WebGPU when usable,
   a split GPU/WASM backend on Intel, or WASM fallback. Short Fedora measurements
   are in [transcription](transcription.md); they are not hardware minimums.

@@ -3,6 +3,35 @@
 This log records commands that were actually run for issue #15. It does not
 turn mocked or packaging checks into product-feature evidence.
 
+## November 23, 2026 - Windows installer (#14)
+
+Branch `feature/14-windows-installer`, based on `ad441ed`. It adds the
+installer `author`/description and a `windows-installer` CI job that uploads
+the setup file.
+
+Local verification on Windows 11 Pro 10.0.26200 x64 (Intel Core i7-1365U,
+Iris Xe graphics, 32 GB RAM), Node.js 24.22.3, npm 11.19.1, Electron 44.7.0:
+
+- Node.js 20.19.6 stopped `npm run make` with
+  `Electron Forge requires Node.js >= 22.13.0`; the remaining checks used 24.
+- `npm test`: 527 tests in 37 files passed; the opt-in task evaluation was
+  skipped. `npm run typecheck` and `npx oxlint` passed with two existing
+  warnings in `src/tasks/split-onnx.test.ts`.
+- `npm run make` took 227 seconds and produced `catch-1.0.0 Setup.exe`
+  (161,029,120 bytes), the full `.nupkg` and `RELEASES`.
+- With existing app data moved aside, `Setup.exe --silent` exited 0. It created
+  the Start menu and desktop shortcuts and an Apps entry with publisher
+  "Catch Team". Launching the shortcut target opened a window titled "Catch"
+  showing the first-run disclosure, and created a new `catch.sqlite` and an
+  empty `recordings` folder.
+- `Update.exe --uninstall` exited 0 and removed the shortcuts and Apps entry.
+  App data stayed. The original data was then restored unchanged.
+
+Not verified: SmartScreen on a downloaded copy (a local build has no download
+mark), microphone permission, recording/playback, model download and
+transcription, task editing, restart persistence with real content, the hosted
+CI job, a second machine, ARM64 and a 75-minute session.
+
 ## November 18, 2026 - macOS signing review fixes (#129)
 
 Follow-up to `73d2484` on `fix/14-macos-signing`. This supersedes the initial
