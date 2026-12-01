@@ -20,6 +20,14 @@ const api: CatchApi = {
   requestMicrophoneAccess: () =>
     ipcRenderer.invoke(channels.requestMicrophoneAccess),
   logDiagnostic: (event) => ipcRenderer.send(channels.logDiagnostic, event),
+  onPowerStateChange: (listener) => {
+    const receive = (_event: Electron.IpcRendererEvent, state: unknown) => {
+      if (state === 'suspend' || state === 'resume') listener(state);
+    };
+    ipcRenderer.on(channels.onPowerStateChange, receive);
+    return () =>
+      ipcRenderer.removeListener(channels.onPowerStateChange, receive);
+  },
 };
 
 contextBridge.exposeInMainWorld('api', api);

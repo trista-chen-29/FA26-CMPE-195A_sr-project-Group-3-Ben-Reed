@@ -4,6 +4,7 @@ import {
   dialog,
   Menu,
   net,
+  powerMonitor,
   powerSaveBlocker,
   protocol,
   session,
@@ -22,6 +23,7 @@ import {
   watchProcesses,
 } from './main/diagnostics';
 import { installPermissionHandlers } from './main/permissions';
+import { watchPowerEvents } from './main/power-events';
 
 import { registerIpc } from './main/ipc';
 import {
@@ -102,6 +104,12 @@ if (!started && isPrimaryInstance) {
   );
 
   const startup = app.whenReady().then(async () => {
+    const stopWatchingPower = watchPowerEvents(
+      powerMonitor,
+      () => BrowserWindow.getAllWindows().map((window) => window.webContents),
+      rendererEntryUrl,
+    );
+    app.once('will-quit', stopWatchingPower);
     // An idle laptop would otherwise sleep partway through a 75-minute
     // lecture. 'prevent-app-suspension' still lets the screen turn off.
     // ponytail: a recording abandoned by a crashed window keeps the computer

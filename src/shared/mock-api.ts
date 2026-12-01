@@ -182,5 +182,8 @@ export function createMockApi(): CatchApi {
     logDiagnostic(event) {
       parse(DiagnosticEvent, event);
     },
+    onPowerStateChange() {
+      return () => {};
+    },
   };
 }

@@ -25,6 +25,7 @@ import {
 import { decodeForWhisper } from '../audio/decode';
 import type { CatchApi } from '../shared/api';
 import { fail, ok, type TranscriptionResult } from '../shared/contracts';
+import type { PowerState } from '../shared/api';
 import { TranscriptionError } from '../transcription/protocol';
 import { createMockApi } from '../shared/mock-api';
 import { sampleLecture } from './fixtures';
@@ -650,17 +651,17 @@ describe('recording workspace with shared mocks', () => {
     expect(unwrap(await api.listRecordings())).toEqual([]);
   });
 
-  it('cleans up the preview timer when the workspace unmounts', async () => {
+  it('cleans up power listeners and capture when the workspace unmounts', async () => {
     const api = createMockApi();
     await api.setPreferences({ consentAccepted: true });
-    const clear = vi.spyOn(window, 'clearInterval');
+    const dispose = vi.fn();
+    vi.spyOn(api, 'onPowerStateChange').mockReturnValue(dispose);
     const { unmount } = render(<RecordingWorkspace api={api} preview />);
     await screen.findByText('Recording consent accepted');
     await startRecording();
     await screen.findByRole('button', { name: 'Cancel recording' });
-    clear.mockClear();
     unmount();
-    expect(clear).toHaveBeenCalledOnce();
+    expect(dispose).toHaveBeenCalledOnce();
     expect(lastCapture.cancel).toHaveBeenCalledOnce();
   });
 
@@ -742,7 +743,7 @@ describe('recording workspace with shared mocks', () => {
     expect(update).not.toHaveBeenCalled();
   });
 
-  it('shows elapsed time beyond the 75-minute pilot length', async () => {
+  it('shows captured duration beyond 75 minutes without counting clock jumps', async () => {
     const api = createMockApi();
     await api.setPreferences({ consentAccepted: true });
     render(<RecordingWorkspace api={api} preview />);
@@ -759,9 +760,11 @@ describe('recording workspace with shared mocks', () => {
         within(dialog).getByRole('button', { name: 'Record lecture' }),
       ),
     );
-    await act(async () => vi.advanceTimersByTimeAsync(75 * 60 * 1000));
+    act(() => lastCapture.options.onDuration?.(75 * 60 * 1000));
     expect(screen.getByLabelText('Lecture duration 75:00')).toBeTruthy();
-    await act(async () => vi.advanceTimersByTimeAsync(5000));
+    await act(async () => vi.advanceTimersByTimeAsync(3 * 60 * 60 * 1000));
+    expect(screen.getByLabelText('Lecture duration 75:00')).toBeTruthy();
+    act(() => lastCapture.options.onDuration?.(75 * 60 * 1000 + 5000));
     expect(screen.getByLabelText('Lecture duration 75:05')).toBeTruthy();
   });
 
@@ -1219,6 +1222,150 @@ describe('live captions', () => {
         listener({ loaded: 30, total: 100 });
     });
     expect(screen.getByText('Live · loading speech model 30%')).toBeTruthy();
+  });
+});
+
+describe('system sleep interruption', () => {
+  async function ready() {
+    const api = createMockApi();
+    await api.setPreferences({ consentAccepted: true, liveTranscript: false });
+    let power!: (state: PowerState) => void;
+    vi.spyOn(api, 'onPowerStateChange').mockImplementation((listener) => {
+      power = listener;
+      return () => {};
+    });
+    const view = render(<RecordingWorkspace api={api} preview={false} />);
+    await screen.findByText('Recording consent accepted');
+    await waitFor(() => expect(power).toBeTypeOf('function'));
+    return { api, view, power: (state: PowerState) => act(() => power(state)) };
+  }
+
+  it.each(['suspend', 'resume'] as const)(
+    'saves once after %s and never restarts capture on wake',
+    async (event) => {
+      const { api, power } = await ready();
+      const finalize = vi.spyOn(api, 'finalizeAudio');
+      await startRecording();
+      await screen.findByText('Recording — microphone in use');
+      act(() => lastCapture.options.onDuration?.(1000));
+      power(event);
+      power('resume');
+      power('suspend');
+      await screen.findByText('Hello class.');
+      expect(lastCapture.stop).toHaveBeenCalledOnce();
+      expect(finalize).toHaveBeenCalledOnce();
+      expect(unwrap(await api.listRecordings())[0].durationMs).toBe(1000);
+      expect(
+        screen.getByText(/Capture will not restart automatically/),
+      ).toBeTruthy();
+      expect(
+        screen.getByLabelText('Play recording of Untitled lecture'),
+      ).toBeTruthy();
+      expect(screen.getByLabelText('Lecture duration 00:01')).toBeTruthy();
+      expect(microphoneStart).toHaveBeenCalledOnce();
+      const newLecture = screen.getByRole('button', { name: 'New lecture' });
+      await waitFor(() => expect(document.activeElement).toBe(newLecture));
+      fireEvent.click(newLecture);
+      await startRecording();
+      await waitFor(() => expect(microphoneStart).toHaveBeenCalledTimes(2));
+    },
+  );
+
+  it('does not react to screen locking or visibility changes while audio continues', async () => {
+    await ready();
+    await startRecording();
+    await screen.findByText('Recording — microphone in use');
+    act(() => {
+      window.dispatchEvent(new Event('blur'));
+      document.dispatchEvent(new Event('visibilitychange'));
+      lastCapture.options.onDuration?.(2000);
+    });
+    expect(lastCapture.stop).not.toHaveBeenCalled();
+    expect(screen.getByLabelText('Lecture duration 00:02')).toBeTruthy();
+  });
+
+  it('invalidates a pending OS permission request and requires a fresh Start', async () => {
+    const { api, power } = await ready();
+    let grant!: () => void;
+    vi.spyOn(api, 'requestMicrophoneAccess').mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          grant = () => resolve(ok(true));
+        }),
+    );
+    await startRecording();
+    await waitFor(() => expect(grant).toBeTypeOf('function'));
+    power('suspend');
+    power('resume');
+    await act(async () => grant());
+    expect(microphoneStart).not.toHaveBeenCalled();
+    expect((await screen.findByRole('alert')).textContent).toContain(
+      'Sleep interrupted',
+    );
+    await startRecording();
+    await screen.findByText('Recording — microphone in use');
+    expect(microphoneStart).toHaveBeenCalledOnce();
+  });
+
+  it('aborts pending microphone setup and discards a late capture', async () => {
+    const { api, power } = await ready();
+    const normalStart = microphoneStart.getMockImplementation()!;
+    let finish!: () => Promise<void>;
+    microphoneStart.mockImplementationOnce(
+      (options) =>
+        new Promise((resolve) => {
+          finish = async () => resolve(await normalStart(options));
+        }),
+    );
+    await startRecording();
+    await waitFor(() => expect(finish).toBeTypeOf('function'));
+    const signal = microphoneStart.mock.calls[0][0]!.signal!;
+    power('suspend');
+    expect(signal.aborted).toBe(true);
+    await act(async () => finish());
+    expect(lastCapture.cancel).toHaveBeenCalledOnce();
+    expect(unwrap(await api.listRecordings())).toEqual([]);
+    expect(microphoneStart).toHaveBeenCalledOnce();
+    expect(screen.getByText('Idle — ready for a new lecture')).toBeTruthy();
+  });
+
+  it('does not duplicate Stop or save when sleep arrives during encoder finalization', async () => {
+    const { api, power } = await ready();
+    const finalize = vi.spyOn(api, 'finalizeAudio');
+    await startRecording();
+    await screen.findByText('Recording — microphone in use');
+    const stop = lastCapture.stop.getMockImplementation()!;
+    let finish!: () => Promise<void>;
+    lastCapture.stop.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          finish = async () => resolve(await stop());
+        }),
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Stop recording' }));
+    power('suspend');
+    power('resume');
+    expect(lastCapture.stop).toHaveBeenCalledOnce();
+    await act(async () => finish());
+    await screen.findByText('Hello class.');
+    expect(finalize).toHaveBeenCalledOnce();
+  });
+
+  it('keeps the microphone stopped and reports failure if saving fails', async () => {
+    const { api, power } = await ready();
+    vi.spyOn(api, 'finalizeAudio').mockResolvedValue(
+      fail('STORAGE_FAILED', 'Synthetic disk failure'),
+    );
+    await startRecording();
+    await screen.findByText('Recording — microphone in use');
+    power('suspend');
+    expect((await screen.findByRole('alert')).textContent).toContain(
+      'Synthetic disk failure',
+    );
+    power('resume');
+    expect(lastCapture.stop).toHaveBeenCalledOnce();
+    expect(microphoneStart).toHaveBeenCalledOnce();
+    expect(unwrap(await api.listRecordings())).toEqual([]);
   });
 });
 

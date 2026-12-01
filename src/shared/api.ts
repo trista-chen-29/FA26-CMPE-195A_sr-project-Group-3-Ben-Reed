@@ -1,7 +1,7 @@
 // The only surface preload exposes to the renderer, as window.api (#4).
-// One method per IPC channel; raw ipcRenderer is never exposed. Every call
-// resolves to a Result and never rejects. Main validates each argument with
-// the matching schema in ./contracts before acting on it.
+// One method per IPC channel; raw ipcRenderer is never exposed. Request
+// methods return Results; event subscriptions return their own disposer.
+// Main validates request senders and payloads before acting on them.
 import type {
   AudioAppend,
   AudioBegin,
@@ -18,6 +18,8 @@ import type {
   StorageInfo,
   StorageTarget,
 } from './contracts';
+
+export type PowerState = 'suspend' | 'resume';
 
 export interface CatchApi {
   listRecordings(): Promise<Result<RecordingSummary[]>>; // newest first
@@ -47,6 +49,8 @@ export interface CatchApi {
   requestMicrophoneAccess(): Promise<Result<boolean>>;
   // Fire-and-forget (ipcRenderer.send); invalid events are dropped by main.
   logDiagnostic(event: DiagnosticEvent): void;
+  // Main-originated power events only; dispose the listener on unmount.
+  onPowerStateChange(listener: (state: PowerState) => void): () => void;
 }
 
 // Shared by preload and main; `satisfies` fails the build if a method has no
@@ -67,6 +71,7 @@ export const channels = {
   revealStorage: 'storage:reveal',
   requestMicrophoneAccess: 'microphone:request',
   logDiagnostic: 'diagnostics:log',
+  onPowerStateChange: 'power:state-changed',
 } as const satisfies Record<keyof CatchApi, string>;
 
 declare global {
