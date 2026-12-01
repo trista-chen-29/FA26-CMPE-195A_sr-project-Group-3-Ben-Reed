@@ -98,6 +98,19 @@ it('forwards download progress to listeners until they unsubscribe', () => {
   ]);
 });
 
+it('asks for timestamps unless told not to', () => {
+  const { client, worker } = setup();
+  void client.transcribe(new Float32Array(1));
+  void client.transcribe(new Float32Array(1), { timestamps: false });
+  worker().reply({ type: 'result', id: 1, result: result('one') });
+  const sent = () =>
+    worker().sent.flatMap((m) =>
+      m.type === 'transcribe' ? [m.timestamps] : [],
+    );
+  expect(sent()[0]).toBe(true);
+  return Promise.resolve().then(() => expect(sent()).toEqual([true, false]));
+});
+
 it('sends one request at a time, in order, transferring the audio', async () => {
   const { client, worker } = setup();
   const a = new Float32Array(4);

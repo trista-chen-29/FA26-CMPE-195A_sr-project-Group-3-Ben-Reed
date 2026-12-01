@@ -31,6 +31,7 @@ export type ToWorker =
       id: number;
       model: TranscriptionModelId;
       samples: Float32Array;
+      timestamps: boolean;
     }
   | { type: 'dispose' };
 

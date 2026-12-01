@@ -513,7 +513,9 @@ describe('recording workspace with shared mocks', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Stop recording' }));
     await screen.findByText('Hello class.');
     expect(whisper.load).toHaveBeenCalledOnce();
-    expect(whisper.transcribe).toHaveBeenCalledWith(decodedSamples);
+    expect(whisper.transcribe).toHaveBeenCalledWith(decodedSamples, {
+      timestamps: false,
+    });
   });
 
   it('reports model switching as available only while transcription is idle', async () => {
@@ -567,7 +569,9 @@ describe('recording workspace with shared mocks', () => {
     ).not.toBeNull();
     expect(screen.getByText('Preparing your transcript')).toBeTruthy();
     expect(decodeForWhisper).toHaveBeenCalledWith(expect.any(Blob));
-    expect(whisper.transcribe).toHaveBeenCalledWith(decodedSamples);
+    expect(whisper.transcribe).toHaveBeenCalledWith(decodedSamples, {
+      timestamps: false,
+    });
     await act(async () => transcription.resolve(whisperResult('Hello class.')));
     await screen.findByText('Hello class.');
     await waitFor(() =>

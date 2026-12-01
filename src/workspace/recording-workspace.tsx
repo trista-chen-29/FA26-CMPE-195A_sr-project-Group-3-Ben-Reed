@@ -927,12 +927,15 @@ export function RecordingWorkspace({
     );
     replaceRecording(saved);
     if (saved.status === 'ready' && saved.transcript)
-      // Without full-pass segments (the live-caption fallback, or text kept
-      // from earlier) the transcript is fed a sentence at a time. As one
-      // segment, a long lecture would become one prompt the model can't answer.
+      // The transcript is fed a sentence at a time: a full-pass segment is a
+      // whole speech slice (up to 28 s), and without one (the live-caption
+      // fallback, or text kept from earlier) a long lecture would become one
+      // prompt the model can't answer.
       void findTasks(
         saved,
-        spoken.length ? spoken : splitSentences(saved.transcript),
+        spoken.length
+          ? spoken.flatMap(splitSentences)
+          : splitSentences(saved.transcript),
       );
     else setPhase(saved.id, 'idle');
   };

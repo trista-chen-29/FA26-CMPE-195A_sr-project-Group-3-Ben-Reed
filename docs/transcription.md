@@ -332,12 +332,13 @@ scored against their human captions after lowercasing, removing punctuation,
 speaker labels and sound tags, and writing numbers as digits. The captions are
 lightly edited, so every setting's error rate is inflated by the same amount.
 
-| Full pass                          | Word errors          | Task words¹     | Time for 80 min |
-| ---------------------------------- | -------------------- | --------------- | --------------- |
-| 30 s windows, 5 s overlap (before) | 9.51% (1,096/11,527) | 324/350 (92.6%) | 1,070 s         |
-| Speech slices, ≤28 s               | 5.92% (682/11,527)   | 321/350 (91.7%) | 671 s           |
-| Speech slices, ≤20 s               | 6.32%                | 323/350         | 717 s           |
-| ≤28 s with an fp32 WASM decoder    | 6.05%                | 322/350         | 461 s           |
+| Full pass                          | Word errors            | Task words¹     | Time for 80 min |
+| ---------------------------------- | ---------------------- | --------------- | --------------- |
+| 30 s windows, 5 s overlap (before) | 9.51% (1,096/11,527)   | 324/350 (92.6%) | 1,070 s         |
+| Speech slices, ≤28 s               | 5.92% (682/11,527)     | 321/350 (91.7%) | 671 s           |
+| Speech slices, ≤20 s               | 6.32%                  | 323/350         | 717 s           |
+| ≤28 s with an fp32 WASM decoder    | 6.05%                  | 322/350         | 461 s           |
+| **≤28 s without timestamps**       | **5.58% (643/11,527)** | 322/350         | **509 s**       |
 
 ¹ Words task detection relies on: due, exam, quiz, problem set, reading,
 weekdays, numbers and similar.
@@ -348,14 +349,44 @@ the audience, which the lecture microphone barely picks up. Before, Whisper
 also fell into a loop there (a run of "5" over a hundred times), which the
 transcript filter removed along with the real words around it.
 
+The full pass asks Whisper for no timestamps (`transcribe(samples, {
+timestamps: false })`), so each slice comes back as one segment, placed in time
+by the slice itself. Whisper then skips its timestamp tokens and seek loop:
+24% faster than with timestamps, and slightly more accurate. Nothing shows
+segment times. Because a segment is now a whole slice, the transcript reaches
+task detection a sentence at a time. Live captions keep timestamps, which
+decide what provisional text belongs before a cut.
+
+Task detection after Stop on the same four lectures (20 minutes each), with
+real tasks read off the captions (8 in all: a website to read, a reading
+assignment, problem sets, a final exam, signing up for problem-set partners
+and warm-ups):
+
+| Full pass            | Transcript ready | Tasks ready | Real tasks found | Other suggestions |
+| -------------------- | ---------------- | ----------- | ---------------- | ----------------- |
+| With timestamps      | 643 s            | 842 s       | 7/8              | about 33          |
+| Without, by sentence | 513 s            | 690 s       | 6/8              | about 18          |
+
+The task missed without timestamps was "go to the website… read the
+collaboration policy". Both missed "I've already posted the first reading
+assignment". With eight real tasks this is a small sample; most suggestions on
+real lectures are course topics rather than tasks either way.
+
 On 60 s of pink, brown and quiet white noise and a 120 Hz hum, the 30 s
 windows produced text for all four ("So, we're going to be doing this."),
 which the transcript filter then removed; speech slices sent none of them to
 the model.
 
 The fp32 decoder made no difference to accuracy here, but was faster than q8,
-whose dynamic quantization costs time on the CPU; it is four times the
-download (208 MB against 54 MB). Beam search isn't available: Transformers.js
+whose dynamic quantization costs time on the CPU. It is four times the download
+(208 MB against 54 MB) and grew the renderer by nearly 1 GB in the live test
+(1,904 MB against 937 MB peak); without prepacking, 1,693 MB. A q4 decoder was
+slower than q8 and used 1,670 MB. On a CPU-only run (2×10 minutes), an fp32
+decoder was 22% faster than q8 but likewise used about 1 GB more, so q8 stays.
+`graphOptimizationLevel: 'basic'` stalled live captions. Passing several slices
+at once to the pipeline gave no speedup: it still runs them one after another.
+Running task detection alongside the full pass made the transcript a minute
+later on 20 minutes of lecture, since both models share the GPU and CPU. Beam search isn't available: Transformers.js
 4.3.1 decodes greedily. Its documented Whisper `prompt_ids` aren't used by
 `generate()` either, so a vocabulary prompt would need its own decoder input.
 
@@ -412,7 +443,11 @@ microphone, sampling the "Live · ~N s behind" label every 500 ms.
 | 10 s, 20 s              | 1.7 s      | 2.9 s           | 8.6 s      |
 
 8 s with the 15 s limit kept the lag within run-to-run variation, so it is the
-default. A later forced cut lets the provisional window grow, and each pass
+default. Commits use only the text, so they also skip Whisper's timestamps
+(`{ timestamps: false }`): on the same four lectures the commits took 802 s of
+model time instead of 936 s, at 6.78% word errors against 6.86%, and the lag in
+real time was 1.6 s median, 2.6 s at the 90th percentile and 2.9 s at most.
+Provisional passes keep timestamps. A later forced cut lets the provisional window grow, and each pass
 over it takes longer. Committed text, and the live task suggestions made from
 it, arrive a few seconds later than before; what the student sees first does
 not. Other GPUs and WASM-only machines were not measured.

@@ -144,6 +144,7 @@ self.onmessage = (event: MessageEvent<ToWorker>) => {
       const result = await engineFor(message.model).transcribe(
         message.samples,
         onProgress,
+        message.timestamps,
       );
       post({ type: 'result', id: message.id, result });
     } catch (error) {

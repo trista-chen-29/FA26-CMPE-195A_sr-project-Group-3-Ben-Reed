@@ -3,6 +3,7 @@ import { defaultSegmenterOptions, speechMap } from '../audio/segmenter';
 import type { TranscriptionResult } from '../shared/contracts';
 import { transcribeSlices } from './full-pass';
 import { filterSegments } from './hallucination';
+import type { TranscribeOptions } from './whisper-client';
 
 const rate = 16_000;
 
@@ -24,19 +25,21 @@ function build(...parts: Array<['words' | 'silence', number]>) {
 
 function fakeWhisper() {
   const sent: Float32Array[] = [];
-  const transcribe = vi.fn(async (samples: Float32Array) => {
-    sent.push(samples);
-    const seconds = samples.length / rate;
-    return {
-      model: 'onnx-community/whisper-base.en',
-      backend: 'webgpu',
-      segments: [
-        { seq: 0, startMs: 0, endMs: 1000, text: `slice ${sent.length}` },
-        // Whisper sometimes ends a segment past the audio it was given.
-        { seq: 1, startMs: 1000, endMs: seconds * 1000 + 500, text: 'end' },
-      ],
-    } satisfies TranscriptionResult;
-  });
+  const transcribe = vi.fn(
+    async (samples: Float32Array, _options?: TranscribeOptions) => {
+      sent.push(samples);
+      const seconds = samples.length / rate;
+      return {
+        model: 'onnx-community/whisper-base.en',
+        backend: 'webgpu',
+        segments: [
+          { seq: 0, startMs: 0, endMs: 1000, text: `slice ${sent.length}` },
+          // Whisper sometimes ends a segment past the audio it was given.
+          { seq: 1, startMs: 1000, endMs: seconds * 1000 + 500, text: 'end' },
+        ],
+      } satisfies TranscriptionResult;
+    },
+  );
   return { transcribe, sent };
 }
 
@@ -45,6 +48,8 @@ it('places each slice on the recording timeline', async () => {
   const whisper = fakeWhisper();
   const result = await transcribeSlices(whisper, samples, speechMap(samples));
   expect(whisper.transcribe).toHaveBeenCalledTimes(2);
+  // Each slice is one segment; the slice gives it its place in time.
+  expect(whisper.transcribe.mock.calls[0][1]).toEqual({ timestamps: false });
   const second = result!.segments.find(({ text }) => text === 'slice 2')!;
   const cutMs = (whisper.sent[0].length / rate) * 1000;
   expect(second.startMs).toBe(Math.round(cutMs));

@@ -19,8 +19,11 @@ export async function transcribeSlices(
   let last: TranscriptionResult | null = null;
   const segments: TranscriptSegment[] = [];
   for (const { start, end } of speechSlices(samples, map)) {
-    // A copy, since the client hands what it sends over to the worker.
-    last = await whisper.transcribe(samples.slice(start, end));
+    // A copy, since the client hands what it sends over to the worker. Each
+    // slice comes back as one segment: the slice already places it in time.
+    last = await whisper.transcribe(samples.slice(start, end), {
+      timestamps: false,
+    });
     for (const segment of last.segments) {
       const startMs = segment.startMs + msAt(start);
       const endMs = Math.min(segment.endMs + msAt(start), msAt(end));
