@@ -62,6 +62,49 @@ On macOS 26.6.2 arm64, Electron 44.7.0 and Node 25.2.1:
   saved.” The completed run used the user gesture and a fresh isolated profile.
   No product capture thresholds were changed.
 
+### PR review evidence — December 2, 2026
+
+The 22 focused tests passed again (13 title-generation cases and 9 workspace
+interaction cases). The full suite also passed on this source revision:
+565 passed, one optional real-model test skipped. Typecheck and changed-file
+formatting passed; the same two existing oxlint warnings remain.
+
+Screenshots were captured at 1200 CSS pixels from the actual workspace in an
+isolated Electron profile. All lecture content is synthetic. Speech/task
+inference and the OS permission response were mocked; saving used the actual
+preload and SQLite store.
+
+- [Suggestion before acceptance](screenshots/118/suggestion.jpg): the saved
+  title remains **Untitled lecture** while the candidate is editable.
+- [Accepted title reopened from History](screenshots/118/saved-title.jpg):
+  an edited suggestion is saved and reopened after a full app restart as
+  **Algorithms: binary search**. All three synthetic fixture rows survived.
+- [Manual fallback title](screenshots/118/empty-transcript.jpg): an empty
+  transcript fixture retains the fallback while allowing a manual title edit.
+  This fixture was seeded through the storage API using generated audio;
+  it is a UI/storage check, not an ASR quality result.
+
+The screenshot harness timed out while advancing its multi-recording flow
+(“Evidence check timed out: Runtime.evaluate”). Its title selector was scoped
+to the mounted workspace after a duplicate-id lookup caused “Evidence UI wait
+timed out”; the restart check then passed. The fallback screenshot uses the
+labeled fixture above. The completed November 30 check remains the evidence for
+the generated-audio empty-transcript and dismissal flows.
+
+Renderer microbenchmark of `suggestRecordingTitle`, on the same macOS arm64
+machine: 50 warm-up calls followed by 200 individually timed calls per fixture
+using `performance.now()`:
+
+- 54-character synthetic transcript: median **0.005 ms**, p95 **0.015 ms**.
+- 680,054-character synthetic string: median **0.345 ms**, p95 **0.460 ms**.
+  Only the first 12,000 characters are examined; this is a long-string helper
+  benchmark, not a 75-minute recording/transcription test.
+- Both fixtures produced a 5-word, 31-character title. Generated titles are
+  capped at 10 words/80 characters, and use no additional model or download.
+
+Timings cover only the helper, excluding inference, React rendering, IPC and
+disk writes. They are local observations, not cross-device performance targets.
+
 Implementation references: [React state](https://react.dev/reference/react/useState),
 [Base UI Input](https://base-ui.com/react/components/input), and the existing
 [Electron preload IPC pattern](https://www.electronjs.org/docs/latest/api/ipc-renderer).
