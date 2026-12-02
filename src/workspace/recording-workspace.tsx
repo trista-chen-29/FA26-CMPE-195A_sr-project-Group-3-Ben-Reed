@@ -74,6 +74,8 @@ import { CloseRecordingDialog } from './close-recording-dialog';
 import { ConsentDialog } from './consent-dialog';
 import { PermissionDialog } from './permission-dialog';
 import { getWorkspaceApi, unwrap } from './preview-api';
+import { suggestRecordingTitle } from './title-suggestion';
+import { RecordingTitle } from './recording-title';
 
 type Props = {
   api?: CatchApi;
@@ -87,7 +89,7 @@ type Capture = {
 };
 type RecordingPatch = Pick<
   RecordingUpdate,
-  'status' | 'transcript' | 'error' | 'tasks' | 'suggestions'
+  'title' | 'status' | 'transcript' | 'error' | 'tasks' | 'suggestions'
 >;
 type Captions = {
   recordingId: string | null;
@@ -127,6 +129,10 @@ export function RecordingWorkspace({
   const [history, setHistory] = useState<RecordingSummary[]>([]);
   const [selected, setSelected] = useState<Recording | null>(null);
   const [title, setTitle] = useState(defaultLectureTitle);
+  const [titleSuggestions, setTitleSuggestions] = useState<
+    Record<string, string | null>
+  >({});
+  const offeredTitle = useRef(new Set<string>());
   const [capture, setCapture] = useState<Capture | null>(null);
   // Mirrors `capture` for callbacks that outlive a render: device loss and
   // unmount must reach the live microphone, not a stale closure.
@@ -725,10 +731,16 @@ export function RecordingWorkspace({
 
   const replaceRecording = (recording: Recording) => {
     setHistory((previous) =>
-      previous.map((item) => (item.id === recording.id ? recording : item)),
+      previous.map((item) =>
+        item.id === recording.id && item.revision <= recording.revision
+          ? recording
+          : item,
+      ),
     );
     setSelected((previous) =>
-      previous?.id === recording.id ? recording : previous,
+      previous?.id === recording.id && previous.revision <= recording.revision
+        ? recording
+        : previous,
     );
   };
 
@@ -831,6 +843,7 @@ export function RecordingWorkspace({
       ),
     );
     let patch: RecordingPatch;
+    let suggestedTitle: string | null = null;
     let spoken: string[] = [];
     try {
       const samples = await decodeForWhisper(await loadClip(recording));
@@ -847,6 +860,7 @@ export function RecordingWorkspace({
           )
         : [];
       const text = spoken.join(' ') || (await liveText);
+      if (text) suggestedTitle = suggestRecordingTitle(text);
       // A pass that hears nothing must not erase text already saved for this
       // recording, e.g. by an earlier pass or the student's edits (#8, #12).
       if (!text && recording.transcript && mounted.current)
@@ -926,6 +940,19 @@ export function RecordingWorkspace({
       previous?.recordingId === recording.id ? null : previous,
     );
     replaceRecording(saved);
+    if (
+      ok &&
+      suggestedTitle &&
+      recording.title === defaultLectureTitle &&
+      saved.title === defaultLectureTitle &&
+      !offeredTitle.current.has(saved.id)
+    ) {
+      offeredTitle.current.add(saved.id);
+      setTitleSuggestions((previous) => ({
+        ...previous,
+        [saved.id]: suggestedTitle,
+      }));
+    }
     if (saved.status === 'ready' && saved.transcript)
       // The transcript is fed a sentence at a time: a full-pass segment is a
       // whole speech slice (up to 28 s), and without one (the live-caption
@@ -1150,6 +1177,32 @@ export function RecordingWorkspace({
     setTitle(defaultLectureTitle);
   };
 
+  const dismissTitle = (id: string) => {
+    offeredTitle.current.add(id);
+    setTitleSuggestions((previous) => ({ ...previous, [id]: null }));
+  };
+
+  const renameRecording = (nextTitle: string) =>
+    perform(async () => {
+      if (!selected || mode !== 'idle' || !nextTitle.trim()) return;
+      let conflict = false;
+      const { recording, saved } = await save(selected, (base) => {
+        // Retry other background changes, but require another explicit save if
+        // someone changed the title since this editor loaded it.
+        conflict = base.title !== selected.title;
+        return conflict ? {} : { title: nextTitle.trim() };
+      });
+      if (!saved || !mounted.current) return;
+      replaceRecording(recording);
+      if (conflict) {
+        setError(
+          'The title changed since it was loaded. Review the latest title and save again.',
+        );
+        return;
+      }
+      dismissTitle(selected.id);
+    });
+
   return (
     <div>
       <div className="mb-3 flex flex-wrap items-center justify-between gap-3.5 text-sm leading-relaxed">
@@ -1253,22 +1306,33 @@ export function RecordingWorkspace({
           </span>
         </div>
         <div className="my-4 flex flex-wrap items-end gap-3 lg:gap-4">
-          <div className="min-w-44 flex-1">
-            <Label
-              htmlFor={titleId}
-              className="text-xs font-normal text-muted-foreground"
-            >
-              Lecture title
-            </Label>
-            <Input
-              id={titleId}
-              className="mt-1.5 h-10 bg-card"
-              maxLength={200}
-              value={selected?.title ?? title}
-              disabled={busy || mode !== 'idle' || Boolean(selected)}
-              onChange={(event) => setTitle(event.target.value)}
+          {selected ? (
+            <RecordingTitle
+              key={`${selected.id}-${selected.title}`}
+              title={selected.title}
+              suggestion={titleSuggestions[selected.id] ?? null}
+              disabled={busy || mode !== 'idle'}
+              onSave={(nextTitle) => void renameRecording(nextTitle)}
+              onDismiss={() => dismissTitle(selected.id)}
             />
-          </div>
+          ) : (
+            <div className="min-w-44 flex-1">
+              <Label
+                htmlFor={titleId}
+                className="text-xs font-normal text-muted-foreground"
+              >
+                Lecture title
+              </Label>
+              <Input
+                id={titleId}
+                className="mt-1.5 h-10 bg-card"
+                maxLength={200}
+                value={title}
+                disabled={busy || mode !== 'idle'}
+                onChange={(event) => setTitle(event.target.value)}
+              />
+            </div>
+          )}
           <div className="flex flex-wrap items-center gap-2.5">
             {mode === 'recording' ? (
               <>
